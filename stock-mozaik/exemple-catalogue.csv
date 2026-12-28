@@ -1,0 +1,11 @@
+nom;zone;unite;nom_colis;contenance;type_date;seuil_min;pas;prix_ref_htva;favori;suivi;codes_barres;references
+Lait demi-écrémé;Réserve sèche;L;carton;6;DDM;12;1;0,95;oui;oui;;Grossiste Exemple:LAI-006
+Yaourt nature 125 g;Frigo;pce;plateau;24;DLC;24;1;0,28;oui;oui;;Grossiste Exemple:YAO-024
+Beurre 250 g;Frigo;pce;carton;20;DLC;8;1;2,10;oui;oui;;Grossiste Exemple:BEU-020
+Fromage en tranches;Frigo;kg;barquette;1;DLC;2;0,5;8,40;oui;oui;;Grossiste Exemple:FRO-001
+Jambon cuit;Frigo;kg;barquette;1;DLC;2;0,5;9,60;oui;oui;;Grossiste Exemple:JAM-001
+Pâtes penne;Réserve sèche;kg;sac;5;DDM;10;0,5;1,45;non;oui;;Grossiste Exemple:PAT-005
+Haricots verts surgelés;Congélateur;kg;carton;10;DDM;5;0,5;2,20;non;oui;;Grossiste Exemple:HAR-010
+Pain précuit;Congélateur;pce;carton;40;DDM;40;1;0,35;oui;oui;;
+Jus d'orange;Réserve sèche;L;carton;12;DDM;12;1;1,30;oui;oui;;Grossiste Exemple:JUS-012
+Sel fin;Réserve sèche;kg;paquet;1;aucune;;1;0,40;non;non;;Grossiste Exemple:SEL-001
