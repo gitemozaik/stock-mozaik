@@ -1,0 +1,7 @@
+numero_bon;numero_facture;fournisseur;date_livraison;reference;code_barre;libelle;quantite_commandee;unite_colis;contenance;unite_stock;prix_colis_htva;type_date;date_limite;lot_fournisseur
+BL-2026-0001;F-88001;Grossiste Exemple;29/12/2026;LAI-006;;LAIT 1/2 ECR UHT 6X1L;4;carton;6;L;5,70;DDM;30/04/2027;L2612A
+BL-2026-0001;F-88001;Grossiste Exemple;29/12/2026;YAO-024;;YAOURT NAT 24X125G;3;plateau;24;pce;6,72;DLC;18/01/2027;Y3391
+BL-2026-0001;F-88001;Grossiste Exemple;29/12/2026;FRO-001;;GOUDA TRANCHES BARQ 1KG;5;barquette;1;kg;8,40;DLC;;
+BL-2026-0001;F-88001;Grossiste Exemple;29/12/2026;JAM-001;;JAMBON CUIT DD BARQ 1KG;4;barquette;1;kg;9,60;DLC;03/01/2027;J771
+BL-2026-0001;F-88001;Grossiste Exemple;29/12/2026;SEL-001;;SEL FIN 1KG;6;paquet;1;kg;0,40;aucune;;
+BL-2026-0001;F-88001;Grossiste Exemple;29/12/2026;CRE-012;;CREME CULINAIRE 1L;2;carton;6;L;16,20;DLC;12/02/2027;C120

@@ -1,0 +1,53 @@
+{
+  "format": "bon-livraison",
+  "version": 1,
+  "bons": [
+    {
+      "numero": "BL-2026-0002",
+      "numero_facture": "",
+      "fournisseur": "Grossiste Exemple",
+      "date_livraison": "2027-01-05",
+      "lignes": [
+        {
+          "reference": "BEU-020",
+          "code_barre": "",
+          "libelle": "BEURRE DOUX 20X250G",
+          "quantite_commandee": 1,
+          "unite_colis": "carton",
+          "contenance": 20,
+          "unite_stock": "pce",
+          "prix_colis_htva": 42.0,
+          "type_date": "DLC",
+          "date_limite": "2027-03-15",
+          "lot_fournisseur": "B45"
+        },
+        {
+          "reference": "HAR-010",
+          "code_barre": "",
+          "libelle": "HARICOTS VERTS SURG 10KG",
+          "quantite_commandee": 2,
+          "unite_colis": "carton",
+          "contenance": 10,
+          "unite_stock": "kg",
+          "prix_colis_htva": 22.0,
+          "type_date": "DDM",
+          "date_limite": "2028-06-30",
+          "lot_fournisseur": "H9"
+        },
+        {
+          "reference": "JUS-012",
+          "code_barre": "",
+          "libelle": "JUS ORANGE 12X1L",
+          "quantite_commandee": 3,
+          "unite_colis": "carton",
+          "contenance": 12,
+          "unite_stock": "L",
+          "prix_colis_htva": 15.6,
+          "type_date": "DDM",
+          "date_limite": "2027-09-01",
+          "lot_fournisseur": ""
+        }
+      ]
+    }
+  ]
+}
