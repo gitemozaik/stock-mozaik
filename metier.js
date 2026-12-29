@@ -8,7 +8,14 @@
 import { transaction } from './db.js';
 
 export const UNITES = ['pce', 'paquet', 'sac', 'sachet', 'boîte', 'pot', 'seau', 'barquette', 'bouteille', 'canette', 'brique', 'bac', 'carton', 'rouleau', 'kg', 'L'];
-export const ZONES_DEFAUT = ['Frigo', 'Congélateur', 'Réserve sèche'];
+// Un produit a un type de rangement (famille) ; un lot est dans un emplacement précis.
+export const FAMILLES = ['Frigo', 'Congélateur', 'Réserve sèche', 'Bar et snacks', 'Entretien'];
+export const EMPLACEMENTS_DEFAUT = [
+  ['ss1', 'Surgélateur stock 1', 'Congélateur'], ['ss2', 'Surgélateur stock 2', 'Congélateur'], ['gf', 'Grand frigo stock', 'Frigo'],
+  ['rs', 'Réserve sèche', 'Réserve sèche'], ['bar', 'Bar et snacks', 'Bar et snacks'],
+  ['fb', 'Frigo bar', 'Bar et snacks'], ['ft', 'Frigo Terracotta', 'Bar et snacks'], ['sc', 'Surgélateur cuisine', 'Congélateur'],
+  ['fc1', 'Frigo cuisine 1', 'Frigo'], ['fc2', 'Frigo cuisine 2', 'Frigo'], ['ent', 'Entretien', 'Entretien'],
+].map(([id, nom, famille]) => ({ id, nom, famille }));
 export const MOTIFS_PERTE = { perime: 'Périmé', casse: 'Casse', autre: 'Autre' };
 export const JOURS_REVERIF_DDM = 14;
 
@@ -70,10 +77,11 @@ export function lireNombre(v) {
 }
 
 // ── Lots : péremption et FEFO ──
-export const estPerime = (lot, auj = dateLocale()) => lot.typeDate === 'DLC' && !!lot.date && lot.date < auj;
+export const estPerime = (lot, auj = dateLocale()) => (lot.limite ? Date.now() > Date.parse(lot.limite) : lot.typeDate === 'DLC' && !!lot.date && lot.date < auj);
 
 /** perime (DLC passée) · ddm (DDM passée, à vérifier) · bientot · acompleter · ok */
 export function statutLot(lot, joursAlerte = 7, auj = dateLocale()) {
+  if (lot.limite) return estPerime(lot) ? 'perime' : 'ok'; // en cuisine : limite à l'heure près
   if (lot.typeDate === 'aucune') return 'ok';
   if (!lot.date) return 'acompleter';
   const j = joursEntre(auj, lot.date);
@@ -106,11 +114,13 @@ export function allouer(lots, qte, { lotId = null, auj = dateLocale() } = {}) {
 }
 
 export const enMachine = (l) => l.lieu === 'machine';
-const reserve = (lots) => lots.filter((l) => !enMachine(l));
+export const enCuisine = (l) => l.lieu === 'cuisine';
+export const enReserve = (l) => !enMachine(l) && !enCuisine(l);
+const reserve = (lots) => lots.filter(enReserve);
 
 // ── Fabriques ──
 export const nouveauProduit = (p = {}) => ({
-  id: nouvelId(), nom: '', zone: ZONES_DEFAUT[2], unite: 'pce', nomColis: 'carton', contenance: null,
+  id: nouvelId(), nom: '', zone: FAMILLES[2], emplacement: null, alerte: null, joursDegele: null, joursOuvert: null, unite: 'pce', nomColis: 'carton', contenance: null,
   typeDate: 'DLC', seuil: null, pas: 1, prixRef: null, favori: false, suivi: true, archive: false,
   aRecompter: false, codesBarres: [], refs: [], creeLe: new Date().toISOString(), ...p,
 });
@@ -122,7 +132,7 @@ const nouveauLot = (produit, qte, d = {}) => ({
   prixUnitaire: d.prixUnitaire ?? produit.prixRef ?? null,
   prixEstime: d.prixUnitaire == null || !!d.prixEstime,
   lotFournisseur: d.lotFournisseur || '', temperature: d.temperature ?? null,
-  lieu: 'reserve', fournisseur: d.fournisseur || '', qteCommandee: d.qteCommandee ?? null, ligneId: d.ligneId || null,
+  lieu: 'reserve', emplacement: d.emplacement || null, fournisseur: d.fournisseur || '', qteCommandee: d.qteCommandee ?? null, ligneId: d.ligneId || null,
   bonId: d.bonId || null, origine: d.origine || 'manuel', verifieLe: null, entreeLe: new Date().toISOString(),
 });
 
@@ -218,19 +228,29 @@ export const perdre = ({ lotId, qte, motif, commentaire = '', par }) =>
   });
 
 // ── Machine à snacks ──
-async function deplacer(s, lot, qte, vers, op, par) {
+async function deplacer(s, lot, qte, vers, emplacement, op, par) {
   const freres = await s('lots').parIndex('produitId', lot.produitId);
   // Même lot d'origine déjà présent à l'arrivée : on le complète, sinon on en crée un.
   const origine = lot.lotOrigine || lot.id;
-  const cible = freres.find((l) => l.lieu === vers && (l.lotOrigine || l.id) === origine && l.date === lot.date && l.typeDate === lot.typeDate)
-    || (vers === 'reserve' && freres.find((l) => !enMachine(l) && l.id === origine && l.date === lot.date && l.typeDate === lot.typeDate))
-    || { ...lot, id: nouvelId(), lotOrigine: origine, lieu: vers, qte: 0, qteInitiale: 0, qteCommandee: null, entreeLe: new Date().toISOString() };
+  const place = emplacement || freres.find((l) => l.id === origine)?.emplacement || lot.emplacement;
+  const cible = freres.find((l) => l.id !== lot.id && (l.lieu || 'reserve') === vers && (l.lotOrigine || l.id) === origine
+      && l.date === lot.date && l.typeDate === lot.typeDate && (vers === 'machine' || (l.emplacement || null) === (place || null)))
+    || { ...lot, id: nouvelId(), lotOrigine: origine, lieu: vers, emplacement: place, qte: 0, qteInitiale: 0, qteCommandee: null, entreeLe: new Date().toISOString() };
   await s('lots').ecrire({ ...lot, qte: arr(lot.qte - qte) });
   await s('lots').ecrire({ ...cible, qte: arr(cible.qte + qte) });
-  const note = { commentaire: vers === 'machine' ? 'Vers la machine' : 'Retour en réserve' };
+  const note = { commentaire: vers === 'machine' ? 'Vers la machine' : enMachine(lot) ? 'Retour en réserve' : 'Déplacé' };
   await s('mouvements').ajouter(mouvement('transfert', lot, -qte, op, par, note));
   await s('mouvements').ajouter(mouvement('transfert', cible, qte, op, par, note));
 }
+
+/** Déplace tout ou partie d'un lot vers un autre emplacement. */
+export const deplacerLot = ({ lotId, qte, emplacement, par }) =>
+  transaction(['lots', 'mouvements'], 'readwrite', async (s) => {
+    const lot = await s('lots').lire(lotId);
+    exiger(qte > 0 && qte <= lot.qte, `La quantité doit être comprise entre 0 et ${lot.qte}.`);
+    if (qte === lot.qte) await s('lots').ecrire({ ...lot, emplacement });
+    else await deplacer(s, lot, qte, 'reserve', emplacement, nouvelId(), par);
+  });
 
 /** Remplit la machine depuis la réserve, dates les plus proches d'abord. */
 export const remplirMachine = ({ produitId, qte, par }) =>
@@ -239,7 +259,7 @@ export const remplirMachine = ({ produitId, qte, par }) =>
     const { prises, manque } = allouer(reserve(await s('lots').parIndex('produitId', produitId)), qte);
     exiger(!manque, 'Il n\'y a pas assez de stock utilisable en réserve.');
     const op = nouvelId();
-    for (const { lot, qte: q } of prises) await deplacer(s, lot, q, 'machine', op, par);
+    for (const { lot, qte: q } of prises) await deplacer(s, lot, q, 'machine', null, op, par);
     return op;
   });
 
@@ -248,7 +268,7 @@ export const retirerMachine = ({ lotId, qte, par }) =>
     const lot = await s('lots').lire(lotId);
     exiger(qte > 0 && qte <= lot.qte, `La quantité doit être comprise entre 0 et ${lot.qte}.`);
     const op = nouvelId();
-    await deplacer(s, lot, qte, 'reserve', op, par);
+    await deplacer(s, lot, qte, 'reserve', null, op, par);
     return op;
   });
 
@@ -275,6 +295,53 @@ export const releverMachine = (comptages, par) =>
     }
     await s('meta').ecrire({ cle: 'releveMachine', valeur: { le: new Date().toISOString(), par, vendus } });
     return vendus;
+  });
+
+// ── En cuisine : dégelé, ouvert, réchauffé ──
+// Le produit quitte la réserve une seule fois, puis se termine par « Utilisé » ou « Jeté ». Il n'y retourne jamais.
+export const ETATS = { degele: 'Dégelé', ouvert: 'Ouvert', rechauffe: 'Réchauffé' };
+export const JOURS_DEGELE = 2; // guide Horeca G-023 : 48 h maximum, à 4 °C maximum
+
+/** Limite d'utilisation. Jamais plus tard que la DLC d'origine ou que la limite précédente. */
+export function limiteCuisine(etat, jours, lot, maintenant = new Date()) {
+  const finDuJour = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59);
+  const choix = [etat === 'rechauffe' ? finDuJour(maintenant) : new Date(+maintenant + jours * 864e5)];
+  if (lot?.limite) choix.push(new Date(lot.limite));
+  else if (lot?.typeDate === 'DLC' && lot.date) choix.push(finDuJour(new Date(lot.date + 'T12:00')));
+  return new Date(Math.min(...choix));
+}
+
+/** lotId : partir d'un lot déjà en cuisine (réchauffer un produit dégelé). Sinon, FEFO sur la réserve. */
+export const preparer = ({ produitId, qte, etat, jours, par, lotId = null }) =>
+  transaction(['produits', 'lots', 'mouvements'], 'readwrite', async (s) => {
+    exiger(qte > 0, 'La quantité doit être supérieure à zéro.');
+    exiger(ETATS[etat] && (etat === 'rechauffe' || jours > 0), "Indiquer dans combien de jours l'utiliser.");
+    const tous = await s('lots').parIndex('produitId', produitId);
+    const { prises, manque } = allouer(lotId ? tous.filter((l) => l.id === lotId) : reserve(tous), qte);
+    exiger(!manque, 'Il n\'y a pas assez de stock utilisable.');
+    const op = nouvelId(), note = { commentaire: ETATS[etat] };
+    for (const { lot, qte: q } of prises) {
+      const limite = limiteCuisine(etat, jours, lot);
+      const nouveau = {
+        ...lot, id: nouvelId(), lotOrigine: lot.lotOrigine || lot.id, lieu: 'cuisine', etat, limite: limite.toISOString(), typeDate: 'DLC', date: dateLocale(limite),
+        qte: q, qteInitiale: 0, qteCommandee: null, entreeLe: new Date().toISOString(),
+      };
+      await s('lots').ecrire({ ...lot, qte: arr(lot.qte - q) });
+      await s('lots').ajouter(nouveau);
+      await s('mouvements').ajouter(mouvement('transfert', lot, -q, op, par, note));
+      await s('mouvements').ajouter(mouvement('transfert', nouveau, q, op, par, note));
+    }
+    const produit = await s('produits').lire(produitId);
+    if (etat === 'ouvert' && produit.joursOuvert !== jours) await s('produits').ecrire({ ...produit, joursOuvert: jours });
+    return op;
+  });
+
+export const utiliser = ({ lotId, qte, par }) =>
+  transaction(['lots', 'mouvements'], 'readwrite', async (s) => {
+    const lot = await s('lots').lire(lotId);
+    exiger(qte > 0 && qte <= lot.qte, `La quantité doit être comprise entre 0 et ${lot.qte}.`);
+    await s('lots').ecrire({ ...lot, qte: arr(lot.qte - qte) });
+    await s('mouvements').ajouter(mouvement('sortie', lot, -qte, nouvelId(), par, { commentaire: `Utilisé en cuisine (${ETATS[lot.etat].toLowerCase()})` }));
   });
 
 /** Annule une opération entière. La trace reste dans l'historique. */
@@ -374,7 +441,7 @@ export function blocageLigne(l, produit) {
 }
 
 /** Crée les lots et les reliquats en une seule fois. */
-export const cloturerReception = (bonId, par) =>
+export const cloturerReception = (bonId, par, ranger = () => null) =>
   transaction(['bons', 'produits', 'lots', 'mouvements', 'reliquats'], 'readwrite', async (s) => {
     const bon = await s('bons').lire(bonId);
     exiger(bon.statut !== 'recu', 'Ce bon est déjà clôturé.');
@@ -392,7 +459,7 @@ export const cloturerReception = (bonId, par) =>
         const parts = [{ qte: arr(enStock(l) - autres.reduce((t, a) => t + a.qte, 0)), date: l.date }, ...autres].filter((p) => p.qte > 0);
         for (const [i, part] of parts.entries()) {
           const lot = nouveauLot(produit, arr(part.qte), {
-            ...l, date: part.date, prixUnitaire, bonId, ligneId: l.id, fournisseur: bon.fournisseur, origine: 'bon', qteCommandee: i ? null : arr(l.qteCommandee * l.contenance),
+            ...l, emplacement: l.emplacement || ranger(produit), date: part.date, prixUnitaire, bonId, ligneId: l.id, fournisseur: bon.fournisseur, origine: 'bon', qteCommandee: i ? null : arr(l.qteCommandee * l.contenance),
           });
           await s('lots').ajouter(lot);
           await s('mouvements').ajouter(mouvement('entree', lot, lot.qte, op, par, { commentaire: `Bon ${bon.numero}` }));
@@ -492,37 +559,49 @@ export const relivrerReliquat = ({ id, qteColis, produitId, contenance, par, ...
     });
   });
 
-// ── Inventaire ──
+// ── Inventaire et corrections ──
 /**
- * comptages : [{ produitId, compte, theorique }]. L'écart est calculé par rapport au
- * stock affiché AU MOMENT du comptage : une sortie encodée entre-temps reste juste.
+ * Comptage d'un produit dans un emplacement. Enregistré tout de suite.
+ * lignes : lots connus [{ lotId, compte, theorique, date }] ; nouveaux : [{ qte, date }].
+ * L'écart est calculé sur le stock affiché au moment du comptage : une sortie faite entre-temps reste juste.
  */
-export const validerInventaire = (zone, comptages, par) =>
+export const compterProduit = ({ produitId, emplacement, lignes, nouveaux, par, commentaire = 'Inventaire' }) =>
   transaction(['produits', 'lots', 'mouvements', 'meta'], 'readwrite', async (s) => {
+    const produit = await s('produits').lire(produitId);
     const op = nouvelId();
-    let ecarts = 0;
-    for (const c of comptages) {
-      const produit = await s('produits').lire(c.produitId);
-      let delta = arr(c.compte - c.theorique);
-      if (delta) ecarts++;
-      const note = { commentaire: `Inventaire ${zone}` };
-      if (delta > 0) {
-        const lot = nouveauLot(produit, delta, { origine: 'inventaire', date: c.date });
-        await s('lots').ajouter(lot);
-        await s('mouvements').ajouter(mouvement('ajustement', lot, delta, op, par, note));
-      } else {
-        for (const lot of trierFefo(reserve(await s('lots').parIndex('produitId', produit.id)).filter((l) => l.qte > 0))) {
-          if (delta >= 0) break;
-          const q = arr(Math.min(lot.qte, -delta));
-          await s('lots').ecrire({ ...lot, qte: arr(lot.qte - q) });
-          await s('mouvements').ajouter(mouvement('ajustement', lot, -q, op, par, note));
-          delta = arr(delta + q);
-        }
-      }
-      await s('produits').ecrire({ ...produit, aRecompter: false });
+    for (const c of lignes) {
+      const lot = await s('lots').lire(c.lotId);
+      const qte = Math.max(0, arr(lot.qte + c.compte - c.theorique));
+      await s('lots').ecrire({ ...lot, qte, date: c.date === undefined ? lot.date : c.date, emplacement });
+      if (qte !== lot.qte) await s('mouvements').ajouter(mouvement('ajustement', lot, qte - lot.qte, op, par, { commentaire }));
     }
-    const inv = (await s('meta').lire('inventaires'))?.valeur || {};
-    await s('meta').ecrire({ cle: 'inventaires', valeur: { ...inv, [zone]: { le: new Date().toISOString(), par, comptes: comptages.length, ecarts } } });
-    await s('meta').supprimer('brouillonInventaire');
-    return ecarts;
+    for (const n of nouveaux.filter((x) => x.qte > 0)) {
+      const lot = nouveauLot(produit, arr(n.qte), { origine: 'inventaire', date: n.date, emplacement });
+      await s('lots').ajouter(lot);
+      await s('mouvements').ajouter(mouvement('ajustement', lot, lot.qte, op, par, { commentaire }));
+    }
+    await s('produits').ecrire({ ...produit, aRecompter: false, emplacement: produit.emplacement || emplacement });
+    const faits = (await s('meta').lire('comptages'))?.valeur || {};
+    faits[emplacement] = { ...faits[emplacement], [produitId]: new Date().toISOString() };
+    await s('meta').ecrire({ cle: 'comptages', valeur: faits });
+    return op;
+  });
+
+export const terminerInventaire = (emplacement, par) => transaction(['meta'], 'readwrite', async (s) => {
+  const faits = (await s('meta').lire('comptages'))?.valeur || {};
+  const inv = (await s('meta').lire('inventaires'))?.valeur || {};
+  inv[emplacement] = { le: new Date().toISOString(), par, comptes: Object.keys(faits[emplacement] || {}).length };
+  delete faits[emplacement];
+  await s('meta').ecrire({ cle: 'inventaires', valeur: inv });
+  await s('meta').ecrire({ cle: 'comptages', valeur: faits });
+});
+
+/** Corrige un lot : quantité, date, type de date, emplacement. L'ancienne quantité reste dans l'historique. */
+export const corrigerLot = ({ lotId, qte, theorique, par, ...champs }) =>
+  transaction(['lots', 'mouvements'], 'readwrite', async (s) => {
+    const lot = await s('lots').lire(lotId);
+    exiger(qte >= 0, 'La quantité ne peut pas être négative.');
+    const q = Math.max(0, arr(lot.qte + qte - theorique));
+    if (q !== lot.qte) await s('mouvements').ajouter(mouvement('ajustement', lot, q - lot.qte, nouvelId(), par, { commentaire: 'Correction' }));
+    await s('lots').ecrire({ ...lot, ...champs, verifieLe: champs.date === lot.date ? lot.verifieLe : null, qte: q });
   });

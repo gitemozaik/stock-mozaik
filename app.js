@@ -34,6 +34,7 @@ const PAGES = [
   ['reception', 'Réception', '<path d="M2 6h12v11H2zM14 10h4l4 4v3h-8z"/><circle cx="7" cy="18.5" r="2"/><circle cx="18" cy="18.5" r="2"/>'],
   ['stock', 'Stock', '<path d="M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/>'],
   ['sortie', 'Sortie', '<path d="M4 14v6h16v-6M12 15V3M7 8l5-5 5 5"/>'],
+  ['cuisine', 'En cuisine', '<path d="M5 11h14v6a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4zM2 11h20M9 7c-1-1.500 1-2.500 0-4M14 7c-1-1.500 1-2.500 0-4"/>'],
   ['machine', 'Machine', '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h5M8 10h5M8 14h5M16.5 6v4M8 18h8"/>'],
   ['perte', 'Perte', '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>'],
   ['inventaire', 'Inventaire', '<path d="M8 4H5v17h14V4h-3M8 2h8v4H8zM8.5 13l2.5 2.5 4.5-5"/>'],
@@ -44,7 +45,8 @@ let D = {};             // données lues à chaque affichage
 let personne = null;    // { nom, le } : oublié après 5 min d'inactivité
 let pinOk = 0;          // heure du dernier code correct
 const vue = { filtre: '', zone: '', onglet: 'bons', stock: { periode: '', lieu: '', fournisseur: '', tri: 'date', par: 'lot', epuises: false } };
-const REGLAGES_DEFAUT = { prenoms: [], zones: M.ZONES_DEFAUT, joursAlerte: 7 };
+const VERSION_APP = '3.1';
+const REGLAGES_DEFAUT = { prenoms: [], emplacements: M.EMPLACEMENTS_DEFAUT, joursDLC: 3, joursDDM: 14, v31: true };
 
 async function charger() {
   const il30 = new Date(Date.now() - 31 * 864e5).toISOString();
@@ -52,19 +54,33 @@ async function charger() {
     transaction(['produits', 'lots', 'bons', 'reliquats', 'meta'], 'readonly', async (s) => ({
       produits: await s('produits').tous(), lots: await s('lots').tous(), bons: await s('bons').tous(),
       reliquats: await s('reliquats').tous(), reglages: (await s('meta').lire('reglages'))?.valeur,
-      inventaires: (await s('meta').lire('inventaires'))?.valeur || {}, releve: (await s('meta').lire('releveMachine'))?.valeur,
+      inventaires: (await s('meta').lire('inventaires'))?.valeur || {}, releve: (await s('meta').lire('releveMachine'))?.valeur, comptages: (await s('meta').lire('comptages'))?.valeur || {},
     })), mouvementsDepuis(il30), lireMeta('derniereSauvegarde')]);
+  // Emplacements déjà enregistrés avant la version 3.1 : ajouter une fois les frigos du bar et de Terracotta.
+  if (base.reglages?.emplacements && !base.reglages.v31) {
+    const connus = base.reglages.emplacements, noms = connus.map((x) => M.normaliser(x.nom));
+    const ajouts = M.EMPLACEMENTS_DEFAUT.filter((x) => (x.id === 'fb' && !noms.some((n) => /frigos? .*bar/.test(n))) || (x.id === 'ft' && !noms.some((n) => /terracotta/.test(n))));
+    base.reglages = { ...base.reglages, emplacements: [...connus, ...ajouts], v31: true };
+    await ecrireMeta('reglages', base.reglages);
+  }
   D = { ...base, mouvements, derniereSauvegarde, pret: !!base.reglages, auj: M.dateLocale() };
   D.reglages = { ...REGLAGES_DEFAUT, ...base.reglages };
   D.parId = new Map(D.produits.map((p) => [p.id, p]));
   D.actifs = D.produits.filter((p) => !p.archive && p.suivi).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+  D.places = D.reglages.emplacements;
+  D.place = (id) => D.places.find((x) => x.id === id);
+  /** Rangement habituel d'un produit, sinon le premier emplacement de son type. */
+  D.defaut = (p) => (D.place(p.emplacement) || D.places.find((x) => x.famille === p.zone) || D.places[0]).id;
+  D.ou = (l) => (M.enMachine(l) ? 'Machine' : M.enCuisine(l) ? 'En cuisine' : D.place(l.emplacement)?.nom || '?');
+  for (const l of D.lots) if (!D.place(l.emplacement) && D.parId.has(l.produitId)) l.emplacement = D.defaut(D.parId.get(l.produitId));
   D.tousLots = D.lots;
   D.lots = D.lots.filter((l) => l.qte > 0);
   D.lotsPartout = (id) => M.trierFefo(D.lots.filter((l) => l.produitId === id));
-  D.lotsDe = (id) => D.lotsPartout(id).filter((l) => !M.enMachine(l)); // réserve seulement
+  D.lotsDe = (id) => D.lotsPartout(id).filter(M.enReserve); // réserve seulement
   D.lotsMachine = (id) => D.lotsPartout(id).filter(M.enMachine);
-  D.statut = (l) => M.statutLot(l, D.reglages.joursAlerte, D.auj);
-  D.zones = [...new Set([...D.reglages.zones, ...D.actifs.map((p) => p.zone)])];
+  D.jours = (l) => D.parId.get(l.produitId)?.alerte ?? (l.typeDate === 'DDM' ? D.reglages.joursDDM : D.reglages.joursDLC);
+  D.statut = (l) => M.statutLot(l, D.jours(l), D.auj);
+  D.zones = [...new Set([...M.FAMILLES, ...D.actifs.map((p) => p.zone)])];
 }
 
 // ── Messages et fenêtres ──
@@ -141,7 +157,7 @@ async function definirPin(pin) {
 }
 async function exigerPin() {
   if (Date.now() - pinOk < 5 * 60e3) return true;
-  return feuille('Code PIN', html`<form class="pile"><p class="doux">Demandé pour les ajustements, imports, suppressions et réglages.</p>
+  return feuille('Code PIN', html`<form class="pile"><p class="doux">Demandé seulement pour supprimer, restaurer et changer les réglages.</p>
     <input name="pin" type="password" inputmode="numeric" autocomplete="off" aria-label="Code PIN" autofocus>
     <p class="erreur" role="alert"></p><button class="b fort grand">Valider</button></form>`,
   (d, fermer) => soumettre(d, fermer, async (f) => {
@@ -153,7 +169,9 @@ async function exigerPin() {
 
 // ── Éléments partagés ──
 const LIB_STATUT = { perime: 'Périmé', ddm: 'DDM dépassée', bientot: 'À consommer', acompleter: 'à compléter', ok: '' };
+const moment = (iso) => `${jourFr(M.dateLocale(new Date(iso))).slice(0, 5)} à ${heure(iso)}`;
 const etiquetteDate = (l) => {
+  if (l.limite) return html`<span class="tag ${D.statut(l) === 'perime' ? 'perime' : 'bientot'}">${M.ETATS[l.etat]} · ${D.statut(l) === 'perime' ? 'limite dépassée le' : "jusqu'au"} ${moment(l.limite)}</span>`;
   if (l.typeDate === 'aucune') return html`<span class="tag">Sans date</span>`;
   const s = D.statut(l);
   return html`<span class="tag ${s}">${s === 'perime' ? 'Périmé · ' : ''}${l.typeDate} ${l.date ? jourFr(l.date) : LIB_STATUT.acompleter}</span>`;
@@ -190,6 +208,14 @@ const brancherCompteur = (d, pas, maj) => {
   i.oninput = maj;
 };
 
+const choixPlace = (id, nom = 'emplacement') => html`<label class="champ">Où<select name="${nom}">${D.places.map((x) => html`<option value="${x.id}" ${x.id === id ? 'selected' : ''}>${x.nom}</option>`)}</select></label>`;
+/** « 2 cartons + 25 pièces » */
+const enColis = (q, p) => {
+  if (!(p.contenance > 1) || q < p.contenance) return '';
+  const n = Math.floor(q / p.contenance), reste = M.arr(q - n * p.contenance);
+  return `${qte(n, p.nomColis)}${reste ? ` + ${qte(reste, p.unite)}` : ''}`;
+};
+
 /** Choix d'un produit : recherche, scan ou création. */
 function choisirProduit({ titre = 'Choisir un produit', creation = null, tousProduits = false } = {}) {
   const liste = (tousProduits ? D.produits.filter((p) => !p.archive) : D.actifs).slice().sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
@@ -209,11 +235,11 @@ function choisirProduit({ titre = 'Choisir un produit', creation = null, tousPro
 }
 
 function formProduit(init = {}) {
-  const p = init.id ? init : M.nouveauProduit({ zone: D.reglages.zones[0], ...init });
+  const p = init.id ? init : M.nouveauProduit({ zone: D.zones[0], ...init });
   return feuille(init.id ? 'Modifier le produit' : 'Nouveau produit', html`<form class="pile">
     <label class="champ">Nom<input name="nom" required value="${p.nom}" autocomplete="off"></label>
     <div class="grille">
-      <label class="champ">Zone<select name="zone">${D.zones.map((z) => html`<option ${z === p.zone ? 'selected' : ''}>${z}</option>`)}</select></label>
+      <label class="champ">Type de rangement<select name="zone">${D.zones.map((z) => html`<option ${z === p.zone ? 'selected' : ''}>${z}</option>`)}</select></label>
       <label class="champ">Unité de stock<select name="unite">${M.UNITES.map((u) => html`<option value="${u}" ${u === p.unite ? 'selected' : ''}>${lib(u)}</option>`)}</select></label>
       ${choixType(p.typeDate)}</div>
     <div class="grille">
@@ -222,6 +248,10 @@ function formProduit(init = {}) {
       <label class="champ">Prix HTVA<small>par unité de stock</small><input name="prixRef" inputmode="decimal" value="${champNb(p.prixRef == null ? null : M.arr(p.prixRef))}"></label></div>
     <div class="grille">
       <label class="champ">Alerte stock bas sous<input name="seuil" inputmode="decimal" value="${champNb(p.seuil)}"></label>
+      <label class="champ">Prévenir combien de jours avant<small>vide = réglage général</small><input name="alerte" inputmode="numeric" value="${p.alerte ?? ''}"></label>
+      <label class="champ">Jours après dégel<small>vide = ${M.JOURS_DEGELE} (48 h, guide Horeca)</small><input name="joursDegele" inputmode="decimal" value="${champNb(p.joursDegele)}"></label>
+      <label class="champ">Jours après ouverture<small>selon l'emballage</small><input name="joursOuvert" inputmode="decimal" value="${champNb(p.joursOuvert)}"></label>
+      <label class="champ">Rangement habituel<select name="emplacement"><option value="">Selon le type</option>${D.places.map((x) => html`<option value="${x.id}" ${x.id === p.emplacement ? 'selected' : ''}>${x.nom}</option>`)}</select></label>
       <label class="champ">Pas des boutons − / +<input name="pas" inputmode="decimal" value="${champNb(p.pas)}"></label>
       <label class="champ">Codes-barres<small>séparés par une virgule</small><input name="codes" inputmode="numeric" value="${p.codesBarres.join(', ')}"></label></div>
     <div class="rang"><label class="coche"><input type="checkbox" name="suivi" ${p.suivi ? 'checked' : ''}>Stock suivi</label>
@@ -231,7 +261,7 @@ function formProduit(init = {}) {
     const nb = (k, nom) => exigerNombre(f.get(k), nom, true);
     const prix = nb('prixRef', 'Prix');
     const maj = {
-      ...p, nom: f.get('nom'), zone: f.get('zone'), unite: f.get('unite'), typeDate: f.get('typeDate'),
+      ...p, nom: f.get('nom'), zone: f.get('zone'), emplacement: f.get('emplacement') || null, alerte: nb('alerte', 'Jours d\'alerte'), joursDegele: nb('joursDegele', 'Jours après dégel') || null, joursOuvert: nb('joursOuvert', 'Jours après ouverture') || null, unite: f.get('unite'), typeDate: f.get('typeDate'),
       nomColis: f.get('nomColis').trim() || 'colis', contenance: nb('contenance', 'Contenu du colis') || null, seuil: nb('seuil', 'Alerte'),
       // Le champ montre un prix arrondi : garder le prix exact s'il n'a pas été touché.
       prixRef: p.prixRef != null && prix === M.arr(p.prixRef) ? p.prixRef : prix, pas: nb('pas', 'Pas') || 1,
@@ -276,6 +306,7 @@ function pageAccueil() {
   const lots = D.lots.filter((l) => D.parId.get(l.produitId)?.suivi && !D.parId.get(l.produitId).archive);
   const par = (s) => M.trierFefo(lots.filter((l) => D.statut(l) === s));
   const perimes = par('perime'), ddm = par('ddm'), bientot = par('bientot'), acompleter = par('acompleter');
+  const cuisine = lots.filter((l) => M.enCuisine(l) && D.statut(l) !== 'perime').sort((a, b) => a.limite.localeCompare(b.limite));
   const mois = D.mouvements.filter((m) => M.dateLocale(new Date(m.ts)).slice(0, 7) === D.auj.slice(0, 7));
   const pertes = M.valeurPertes(mois);
   const attente = D.bons.filter((b) => b.statut !== 'recu');
@@ -284,27 +315,28 @@ function pageAccueil() {
   const ouverts = D.reliquats.filter((r) => r.statut === 'ouvert');
   const ligneLot = (l, boutons) => {
     const p = D.parId.get(l.produitId);
-    return html`<div class="item"><div class="pousse"><b>${p.nom}</b><br><span class="nb">${qte(l.qte, p.unite)}</span> · ${M.enMachine(l) ? html`<b>Machine</b>` : p.zone}</div>${etiquetteDate(l)}<div class="rang">${boutons}</div></div>`;
+    return html`<div class="item"><div class="pousse"><b>${p.nom}</b><br><span class="nb">${qte(l.qte, p.unite)}</span> · ${M.enReserve(l) ? D.ou(l) : html`<b>${D.ou(l)}</b>`}</div>${etiquetteDate(l)}<div class="rang">${boutons}</div></div>`;
   };
   const jeter = (l) => html`<button class="b" data-a="jeter" data-id="${l.id}">Sortir en perte</button>`;
   const bloc = (titre, liste, f) => (liste.length ? html`<section><h2>${titre} (${liste.length})</h2><div class="carte">${liste.map(f)}</div></section>` : '');
-  const rien = ![perimes, ddm, bientot, acompleter, attente, bas, recompter, ouverts].some((x) => x.length);
+  const rien = ![cuisine, perimes, ddm, bientot, acompleter, attente, bas, recompter, ouverts].some((x) => x.length);
   return html`${entete('Accueil')}${bandeauSauvegarde()}
     <div class="compteurs">
       <div class="compteur ${perimes.length ? 'rouge' : ''}"><strong>${perimes.length}</strong>Périmés</div>
-      <div class="compteur ${bientot.length ? 'orange' : ''}"><strong>${bientot.length}</strong>À consommer sous ${D.reglages.joursAlerte} jours</div>
+      <div class="compteur ${bientot.length ? 'orange' : ''}"><strong>${bientot.length}</strong>À consommer bientôt</div>
       <div class="compteur"><strong>${euros(pertes.total)}</strong>Pertes estimées ce mois, HTVA${pertes.sansPrix ? html` <span class="tag alerte">${pertes.sansPrix} sans prix</span>` : ''}</div>
     </div>
     ${!D.actifs.length ? html`<div class="carte pile"><h2>Pour commencer</h2><p>Importer un catalogue, ou créer les premiers produits à la main.</p><div class="rang"><a class="b fort" href="#/echange">Importer un catalogue</a><a class="b" href="#/catalogue">Créer un produit</a></div></div>`
       : rien ? html`<div class="carte vide">Rien à signaler. Tout est en ordre.</div>` : ''}
-    ${bloc('Périmés, à retirer', perimes, (l) => ligneLot(l, jeter(l)))}
+    ${bloc('Périmés, à retirer', perimes, (l) => ligneLot(l, html`${M.enCuisine(l) ? html`<button class="b" data-a="utilise" data-id="${l.id}">Déjà utilisé</button>` : ''}${jeter(l)}`))}
+    ${bloc('En cuisine, à utiliser', cuisine, (l) => ligneLot(l, html`<button class="b fort" data-a="utilise" data-id="${l.id}">Utilisé</button>${jeter(l)}`))}
     ${bloc('Livraisons à pointer', attente, (b) => html`<div class="item"><div class="pousse"><b>${b.fournisseur}</b><br>${b.numero}${b.date ? ` · ${jourFr(b.date)}` : ''}</div><a class="b fort" href="#/bon/${b.id}">Pointer</a></div>`)}
-    ${bloc(`À consommer sous ${D.reglages.joursAlerte} jours`, bientot, (l) => ligneLot(l, M.enMachine(l) ? html`<a class="b" href="#/machine">Voir</a>` : html`<button class="b" data-a="sortir" data-id="${l.produitId}">Sortir</button>`))}
+    ${bloc('À consommer bientôt', bientot, (l) => ligneLot(l, M.enMachine(l) ? html`<a class="b" href="#/machine">Voir</a>` : html`<button class="b" data-a="sortir" data-id="${l.produitId}">Sortir</button>`))}
     ${bloc('DDM dépassée : vérifier avant usage', ddm, (l) => ligneLot(l, html`<button class="b" data-a="garder" data-id="${l.id}">Encore bon</button>${jeter(l)}`))}
     ${bloc('Dates à compléter', acompleter, (l) => ligneLot(l, html`<button class="b" data-a="dater" data-id="${l.id}">Compléter</button>`))}
     ${bloc('Reliquats ouverts', ouverts, (r) => html`<div class="item"><div class="pousse"><b>${r.libelle}</b><br>${qte(r.qteManquante, r.uniteColis)} · ${r.fournisseur}</div><button class="b" data-a="onglet" data-id="reliquats">Traiter</button></div>`)}
     ${bloc('Stock bas', bas, (p) => html`<div class="item"><div class="pousse"><b>${p.nom}</b></div><span class="nb">${qte(M.totalQte(D.lotsDe(p.id).filter((l) => !M.estPerime(l, D.auj))), p.unite)} (seuil ${nf.format(p.seuil)})</span></div>`)}
-    ${bloc('À recompter', recompter, (p) => html`<div class="item"><div class="pousse"><b>${p.nom}</b><br><span class="doux">Une sortie a dépassé le stock connu.</span></div><a class="b" href="#/zone/${encodeURIComponent(p.zone)}">Compter</a></div>`)}`;
+    ${bloc('À recompter', recompter, (p) => html`<div class="item"><div class="pousse"><b>${p.nom}</b><br><span class="doux">Une sortie a dépassé le stock connu.</span></div><button class="b" data-a="recompter" data-id="${p.id}">Compter</button></div>`)}`;
 }
 
 function entete(titre, extra = '') {
@@ -354,7 +386,7 @@ const infosLigne = (l) => {
   const p = D.parId.get(l.produitId), recue = M.qteRecue(l), souci = l.statut ? M.blocageLigne(l, p) : null;
   const perime = recue > 0 && l.date && l.typeDate === 'DLC' && l.date < D.auj;
   return html`${souci ? html`<span class="tag alerte">${souci}</span> ` : ''}
-    ${recue > 0 && p?.suivi && l.contenance > 0 ? html`<span class="tag complet">Entre en stock : ${qte(M.enStock(l), p.unite)}</span> ` : ''}
+    ${recue > 0 && p?.suivi && l.contenance > 0 ? html`<span class="tag complet">Entre en stock : ${qte(M.enStock(l), p.unite)} · ${D.place(l.emplacement || D.defaut(p))?.nom}</span> ` : ''}
     ${recue > 0 && p && !p.suivi ? html`<span class="tag">Non suivi en stock</span> ` : ''}
     ${perime ? html`<span class="tag perime">DLC dépassée : à refuser</span> ` : recue > 0 && p?.suivi !== false && l.typeDate !== 'aucune' ? etiquetteDate({ ...l, verifieLe: null }) : ''}
     ${M.arr(recue) > l.qteCommandee ? html` <span class="tag alerte">Plus que commandé</span>` : ''}`;
@@ -385,7 +417,7 @@ function carteLigne(l, lecture) {
         ${l.statut === 'refuse' ? champ('commentaire', 'Raison du refus', l.commentaire, 'text') : ''}
         ${recu ? html`<details><summary>Traçabilité et détails</summary><div class="grille">
           <label class="champ">Type de date<select data-c="typeDate" data-id="${l.id}">${['DLC', 'DDM', 'aucune'].map((t) => html`<option ${t === l.typeDate ? 'selected' : ''}>${t}</option>`)}</select></label>
-          ${champ('lotFournisseur', 'N° de lot fournisseur', l.lotFournisseur, 'text')}${champ('temperature', 'Température (°C)', champNb(l.temperature), 'text')}
+          ${p?.suivi ? html`<label class="champ">Ranger dans<select data-c="emplacement" data-id="${l.id}">${D.places.map((x) => html`<option value="${x.id}" ${x.id === (l.emplacement || D.defaut(p)) ? 'selected' : ''}>${x.nom}</option>`)}</select></label>` : ''}${champ('lotFournisseur', 'N° de lot fournisseur', l.lotFournisseur, 'text')}${champ('temperature', 'Température (°C)', champNb(l.temperature), 'text')}
           ${p?.suivi && l.contenance ? champ('contenance', `1 ${l.uniteColis} = combien de ${unites} ?`, champNb(l.contenance)) : ''}${champ('commentaire', 'Commentaire', l.commentaire, 'text')}
           ${p ? html`<button class="b" data-a="associer" data-id="${l.id}">Changer de produit</button>` : ''}</div></details>` : ''}</div>` : ''}`}</div>`;
 }
@@ -411,7 +443,7 @@ function grilleProduits(action) {
   const f = M.normaliser(vue.filtre);
   const lotsAffiches = (p) => (action === 'perdre' ? D.lotsPartout(p.id) : D.lotsDe(p.id));
   const stock = (p) => M.totalQte(lotsAffiches(p));
-  const liste = D.actifs.filter((p) => (!vue.zone || p.zone === vue.zone) && (!f || M.normaliser(p.nom).includes(f) || p.codesBarres.includes(vue.filtre.trim())) && (action === 'sortir' || stock(p) > 0) && (action !== 'remplir' || stock(p) > 0))
+  const liste = D.actifs.filter((p) => (!vue.zone || p.zone === vue.zone) && (!f || M.normaliser(p.nom).includes(f) || p.codesBarres.includes(vue.filtre.trim())) && (action !== 'perdre' || stock(p) > 0) && (action === 'perdre' || action === 'sortir' || stock(p) > 0) && (action !== 'degeler' || p.zone === 'Congélateur'))
     .sort((a, b) => (stock(b) > 0) - (stock(a) > 0) || b.favori - a.favori || (usage.get(b.id) || 0) - (usage.get(a.id) || 0) || a.nom.localeCompare(b.nom, 'fr'));
   return liste.length ? html`<div class="tuiles">${liste.map((p) => {
     const tous = lotsAffiches(p), bons = tous.filter((l) => !M.estPerime(l, D.auj));
@@ -420,25 +452,25 @@ function grilleProduits(action) {
   })}</div>` : html`<p class="vide">Aucun produit à afficher.</p>`;
 }
 
-function dernieresSaisies(type) {
+function dernieresSaisies(type, garder = () => true) {
   const ops = new Map();
   for (const m of D.mouvements) if (M.dateLocale(new Date(m.ts)) === D.auj) ops.set(m.operationId, [...(ops.get(m.operationId) || []), m]);
-  const liste = [...ops.values()].filter((o) => o.some((m) => m.type === type)).sort((a, b) => b[0].ts.localeCompare(a[0].ts)).slice(0, 5);
+  const liste = [...ops.values()].filter((o) => o.some((m) => m.type === type) && garder(o[0])).sort((a, b) => b[0].ts.localeCompare(a[0].ts)).slice(0, 5);
   return liste.length ? html`<section><h2>Dernières saisies du jour</h2><div class="carte">${liste.map((o) => {
     const p = D.parId.get(o[0].produitId), q = -o.filter((m) => m.type === type && m.qte < 0).reduce((t, m) => t + m.qte, 0);
     return html`<div class="item"><div class="pousse"><b>${p.nom}</b> · ${qte(M.arr(q), p.unite)}${type === 'transfert' ? ` · ${o[0].commentaire.toLowerCase()}` : ''}<br><span class="doux">${o[0].par} à ${heure(o[0].ts)}</span></div>${o[0].annule ? html`<span class="tag">Annulé</span>` : html`<button class="b" data-a="annuler" data-id="${o[0].operationId}">Annuler</button>`}</div>`;
   })}</div></section>` : '';
 }
 
-const pageMouvement = (titre, action, type) => html`${entete(titre)}
+const pageMouvement = (titre, action, type, retour = '') => html`${entete(titre, retour ? html`<a class="b" href="#/${retour}">Retour</a>` : '')}
   <div class="rang" style="margin-bottom:12px"><input class="pousse" style="width:auto" type="search" data-filtre="${action}" placeholder="Rechercher un produit" aria-label="Rechercher un produit" value="${vue.filtre}">${scanPossible ? html`<button class="b" data-a="scan" data-id="${action}">Scanner</button>` : ''}</div>
   <div class="rang" style="margin-bottom:14px">${['', ...D.zones].map((z) => html`<button class="b" data-a="zone" data-id="${z}" aria-pressed="${vue.zone === z}">${z || 'Tout'}</button>`)}</div>
-  <div id="grille">${grilleProduits(action)}</div>${dernieresSaisies(type)}`;
+  <div id="grille">${grilleProduits(action)}</div>${type ? dernieresSaisies(type) : ''}`;
 
 /** Quantités déjà sorties en une fois pour ce produit, les plus courantes d'abord. */
-function raccourcis(p) {
+function raccourcis(p, etat = null) {
   const ops = new Map(), nb = new Map();
-  for (const m of D.mouvements) if (m.type === 'sortie' && !m.annule && m.produitId === p.id) ops.set(m.operationId, M.arr((ops.get(m.operationId) || 0) - m.qte));
+  for (const m of D.mouvements) if ((etat ? m.type === 'transfert' && m.commentaire === etat && m.qte < 0 : m.type === 'sortie') && !m.annule && m.produitId === p.id) ops.set(m.operationId, M.arr((ops.get(m.operationId) || 0) - m.qte));
   for (const q of ops.values()) if (q !== p.pas && q !== p.contenance) nb.set(q, (nb.get(q) || 0) + 1);
   return [...nb].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([q]) => q).sort((a, b) => a - b);
 }
@@ -447,17 +479,17 @@ function feuilleSortie(p) {
   const lots = D.lotsDe(p.id), bons = lots.filter((l) => !M.estPerime(l, D.auj));
   const dispo = M.totalQte(bons);
   let lotId = null;
-  return feuille(p.nom, html`<form class="pile"><p class="nb">En stock : <b>${qte(dispo, p.unite)}</b> · ${p.zone}</p>
+  return feuille(p.nom, html`<form class="pile"><p class="nb">En stock : <b>${qte(dispo, p.unite)}</b>${enColis(dispo, p) ? ` (${enColis(dispo, p)})` : ''}</p>
     ${lots.length > bons.length ? html`<div class="bandeau rouge" style="margin:0">Des unités périmées sont en rayon : ne pas les utiliser.</div>` : ''}
     <div class="bandeau info" style="margin:0" data-recap></div>
     ${compteurQte(p.pas, p.unite)}
     <div class="rang">${raccourcis(p).map((q) => html`<button type="button" class="b" data-q="${q}">${nf.format(q)}</button>`)}${p.contenance > 1 ? html`<button type="button" class="b pousse" data-q="${p.contenance}">Un ${p.nomColis} entier (${qte(p.contenance, p.unite)})</button>` : ''}</div>
-    ${bons.length > 1 ? html`<details><summary>Prendre un autre lot</summary><div class="rang">${bons.map((l) => html`<button type="button" class="b" data-lot="${l.id}" aria-pressed="false">${jourFr(l.date) || 'Sans date'} · ${qte(l.qte, p.unite)}</button>`)}</div></details>` : ''}
+    ${bons.length > 1 ? html`<details><summary>Prendre un autre lot</summary><div class="rang">${bons.map((l) => html`<button type="button" class="b" data-lot="${l.id}" aria-pressed="false">${jourFr(l.date) || 'Sans date'} · ${qte(l.qte, p.unite)} · ${D.ou(l)}</button>`)}</div></details>` : ''}
     ${puces()}<p class="erreur" role="alert"></p><button class="b fort grand" data-ok>Sortir</button></form>`, (d, fermer) => {
     const maj = () => {
       const q = M.lireNombre($('[name=qte]', d).value) || 0;
       const a = M.allouer(lots, q, { lotId, auj: D.auj });
-      const texte = a.prises.map((x) => `${qte(x.qte, p.unite)} ${x.lot.date ? `daté du ${jourFr(x.lot.date)}` : 'sans date connue'}`).join(', puis ');
+      const texte = a.prises.map((x) => `${qte(x.qte, p.unite)} ${x.lot.date ? `daté du ${jourFr(x.lot.date)}` : 'sans date connue'} (${D.ou(x.lot)})`).join(', puis ');
       $('[data-recap]', d).textContent = [texte && `Prendre ${texte}.`, a.manque && `${qte(a.manque, p.unite)} de plus que le stock connu.`].filter(Boolean).join(' ') || 'Choisir une quantité.';
       const b = $('[data-ok]', d);
       b.textContent = a.manque && !a.perimes ? `Sortir quand même ${qte(q, p.unite)}` : `Sortir ${qte(q, p.unite)}`;
@@ -484,7 +516,7 @@ function feuillePerte(p, lotInitial) {
   let lot = lots.find((l) => l.id === lotInitial) || lots[0];
   let motif = D.statut(lot) === 'perime' ? 'perime' : null;
   return feuille(`Perte : ${p.nom}`, html`<form class="pile">
-    <div><b>Quel lot ?</b><div class="rang" style="margin-top:6px">${lots.map((l) => html`<button type="button" class="b" data-lot="${l.id}">${M.enMachine(l) ? 'Machine · ' : ''}${l.typeDate === 'aucune' ? 'Sans date' : jourFr(l.date) || 'Date à compléter'} · ${qte(l.qte, p.unite)}</button>`)}</div></div>
+    <div><b>Quel lot ?</b><div class="rang" style="margin-top:6px">${lots.map((l) => html`<button type="button" class="b" data-lot="${l.id}">${D.ou(l)} · ${l.typeDate === 'aucune' ? 'Sans date' : jourFr(l.date) || 'Date à compléter'} · ${qte(l.qte, p.unite)}</button>`)}</div></div>
     ${compteurQte(motif ? lot.qte : Math.min(p.pas, lot.qte), p.unite)}
     <div><b>Motif</b><div class="rang" style="margin-top:6px">${Object.entries(M.MOTIFS_PERTE).map(([k, t]) => html`<button type="button" class="b pousse" data-motif="${k}">${t}</button>`)}</div></div>
     <label class="champ">Commentaire (facultatif)<input name="commentaire" autocomplete="off"></label>
@@ -521,14 +553,14 @@ async function feuilleEntree(p, r = null) {
     ${r ? html`<p>${colis}</p>` : html`<label class="champ">Compté en<select name="en"><option value="u">${lib(p.unite)}</option>${p.contenance > 1 ? html`<option value="c" selected>${colis} de ${qte(p.contenance, p.unite)}</option>` : ''}</select></label>`}
     ${r && p.suivi ? html`<label class="champ">Contenu d'un ${colis} (en ${pluriel(2, lib(p.unite))})<input name="contenance" inputmode="decimal" value="${champNb(contenance)}"></label>` : ''}</div>
     ${p.suivi ? html`<div class="grille">${choixType(p.typeDate)}${champDate()}</div><p class="aide">Date inconnue : laisser vide, elle sera rappelée à l'accueil.</p>` : ''}
-    <div class="grille">${r ? '' : html`<label class="champ">Prix HTVA par ${lib(p.unite)}<small>vide = prix du catalogue</small><input name="prix" inputmode="decimal" placeholder="${champNb(p.prixRef == null ? null : M.arr(p.prixRef))}"></label>`}
+    ${p.suivi ? choixPlace(D.defaut(p)) : ''}<div class="grille">${r ? '' : html`<label class="champ">Prix HTVA par ${lib(p.unite)}<small>vide = prix du catalogue</small><input name="prix" inputmode="decimal" placeholder="${champNb(p.prixRef == null ? null : M.arr(p.prixRef))}"></label>`}
       <label class="champ">N° de lot<input name="lot" autocomplete="off"></label><label class="champ">Température (°C)<input name="temp" autocomplete="off"></label></div>
     <p class="erreur" role="alert"></p><button class="b fort grand">Entrer en stock</button></form>`,
   (d, fermer) => soumettre(d, fermer, async (f) => {
     const q = exigerNombre(f.get('qte'), 'Quantité');
     const infos = {
       par, produitId: p.id, typeDate: f.get('typeDate') || p.typeDate, date: exigerDate(f.get('date')),
-      lotFournisseur: f.get('lot'), temperature: exigerNombre(f.get('temp'), 'Température', true),
+      emplacement: f.get('emplacement'), lotFournisseur: f.get('lot'), temperature: exigerNombre(f.get('temp'), 'Température', true),
     };
     if (r) await M.relivrerReliquat({ ...infos, id: r.id, qteColis: q, contenance: p.suivi ? exigerNombre(f.get('contenance'), 'Contenu du colis') : r.contenance });
     else await M.entrer({ ...infos, qte: f.get('en') === 'c' ? q * p.contenance : q, prixUnitaire: exigerNombre(f.get('prix'), 'Prix', true) });
@@ -544,7 +576,7 @@ const feuilleDate = (l) => feuille(`Date : ${D.parId.get(l.produitId).nom}`, htm
   }));
 
 // ── Stock : consulter, filtrer, exporter ──
-const PERIODES = { '': 'Toutes les dates', perime: 'Périmés', 7: 'Sous 7 jours', 30: 'Sous 30 jours', acompleter: 'Date à compléter' };
+const PERIODES = { '': 'Toutes les dates', perime: 'Périmés', bientot: 'À consommer bientôt', 7: 'Sous 7 jours', 30: 'Sous 30 jours', acompleter: 'Date à compléter' };
 const TRIS = { date: 'Péremption la plus proche', nom: 'Nom', restant: 'Plus petite quantité restante', part: 'Plus petit % restant' };
 
 function lignesStock() {
@@ -552,10 +584,11 @@ function lignesStock() {
   const garde = (l) => {
     const p = D.parId.get(l.produitId);
     if (!p?.suivi || p.archive || (!v.epuises && !(l.qte > 0))) return false;
-    if (v.lieu === '@reserve' ? M.enMachine(l) : v.lieu === '@machine' ? !M.enMachine(l) : v.lieu && (M.enMachine(l) || p.zone !== v.lieu)) return false;
+    if (v.lieu === '@reserve' ? !M.enReserve(l) : v.lieu === '@machine' ? !M.enMachine(l) : v.lieu === '@cuisine' ? !M.enCuisine(l) : v.lieu && (!M.enReserve(l) || l.emplacement !== v.lieu)) return false;
     if (v.fournisseur && l.fournisseur !== v.fournisseur) return false;
     if (!v.periode) return true;
     if (l.typeDate === 'aucune') return false;
+    if (v.periode === 'bientot') return D.statut(l) === 'bientot';
     if (v.periode === 'acompleter') return !l.date;
     if (!l.date) return false;
     const j = M.joursEntre(D.auj, l.date);
@@ -564,7 +597,7 @@ function lignesStock() {
   const lots = D.tousLots.filter(garde);
   const ligne = (l) => {
     const p = D.parId.get(l.produitId), venuDeReserve = !!l.lotOrigine;
-    return { produit: p.nom, lieu: M.enMachine(l) ? 'Machine' : p.zone, commande: l.qteCommandee ?? null, recu: venuDeReserve ? null : l.qteInitiale, restant: l.qte, unite: p.unite, typeDate: l.typeDate, date: l.date, lot: l, fournisseur: l.fournisseur || '', numero: l.lotFournisseur || '', entre: l.entreeLe };
+    return { produit: p.nom, lieu: D.ou(l), commande: l.qteCommandee ?? null, recu: venuDeReserve ? null : l.qteInitiale, restant: l.qte, unite: p.unite, typeDate: l.typeDate, date: l.date, lot: l, fournisseur: l.fournisseur || '', numero: l.lotFournisseur || '', entre: l.entreeLe };
   };
   let r;
   if (v.par === 'lot') r = lots.map(ligne);
@@ -576,7 +609,7 @@ function lignesStock() {
       const recus = D.tousLots.filter((l) => origines.has(l.id) && !l.lotOrigine);
       const somme = (f) => M.arr(recus.reduce((t, l) => t + (f(l) || 0), 0));
       const premier = M.trierFefo(ls.filter((l) => l.qte > 0))[0] || ls[0];
-      return { produit: p.nom, lieu: [...new Set(ls.map((l) => (M.enMachine(l) ? 'Machine' : p.zone)))].join(' + '), commande: recus.some((l) => l.qteCommandee != null) ? somme((l) => l.qteCommandee) : null, recu: somme((l) => l.qteInitiale), restant: M.totalQte(ls), unite: p.unite,
+      return { produit: p.nom, lieu: [...new Set(ls.map(D.ou))].join(' + '), commande: recus.some((l) => l.qteCommandee != null) ? somme((l) => l.qteCommandee) : null, recu: somme((l) => l.qteInitiale), restant: M.totalQte(ls), unite: p.unite,
         typeDate: premier.typeDate, date: premier.date, lot: premier, fournisseur: [...new Set(ls.map((l) => l.fournisseur).filter(Boolean))].join(', '), numero: '', entre: premier.entreeLe };
     });
   }
@@ -591,15 +624,15 @@ function pageStock() {
   const choix = (nom, titre, options) => html`<label class="champ">${titre}<select data-v="${nom}">${options.map(([k, t]) => html`<option value="${k}" ${String(k) === String(v[nom]) ? 'selected' : ''}>${t}</option>`)}</select></label>`;
   const fournisseurs = [...new Set(D.tousLots.map((l) => l.fournisseur).filter(Boolean))].sort();
   return html`${entete('Stock')}
-    <div class="carte grille sansimpr" style="margin-bottom:14px">${choix('periode', 'Péremption', Object.entries(PERIODES).sort((a, b) => ['', 'perime', '7', '30', 'acompleter'].indexOf(a[0]) - ['', 'perime', '7', '30', 'acompleter'].indexOf(b[0])))}
-      ${choix('lieu', 'Où', [['', 'Partout'], ['@reserve', 'Toute la réserve'], ['@machine', 'Machine'], ...D.zones.map((z) => [z, z])])}
+    <div class="carte grille sansimpr" style="margin-bottom:14px">${choix('periode', 'Péremption', Object.entries(PERIODES).sort((a, b) => ['', 'perime', 'bientot', '7', '30', 'acompleter'].indexOf(a[0]) - ['', 'perime', 'bientot', '7', '30', 'acompleter'].indexOf(b[0])))}
+      ${choix('lieu', 'Où', [['', 'Partout'], ['@reserve', 'Réserve et frigos'], ['@cuisine', 'En cuisine (dégelé, ouvert, réchauffé)'], ['@machine', 'Machine'], ...D.places.map((x) => [x.id, x.nom])])}
       ${fournisseurs.length ? choix('fournisseur', 'Fournisseur', [['', 'Tous'], ...fournisseurs.map((f) => [f, f])]) : ''}
       ${choix('tri', 'Trier par', Object.entries(TRIS))}${choix('par', 'Une ligne par', [['lot', 'Lot (chaque date)'], ['produit', 'Produit']])}
       <label class="coche"><input type="checkbox" data-v="epuises" ${v.epuises ? 'checked' : ''}>Voir aussi les lots épuisés</label></div>
     <div class="rang sansimpr" style="margin-bottom:14px"><b class="pousse">${accord(r.length, 'ligne')}</b><button class="b fort" data-a="exporterStock">Exporter pour Excel</button><button class="b" data-a="imprimer">Imprimer ou PDF</button></div>
-    ${r.length ? html`<div class="carte tableau"><table><thead><tr><th>Produit</th><th>Date limite</th><th class="n">Commandé</th><th class="n">Reçu</th><th class="n">Restant</th><th>Où</th></tr></thead><tbody>${r.map((x) => html`<tr>
+    ${r.length ? html`<div class="carte tableau"><table><thead><tr><th>Produit</th><th>Date limite</th><th class="n">Commandé</th><th class="n">Reçu</th><th class="n">Restant</th><th>Où</th><th class="sansimpr"></th></tr></thead><tbody>${r.map((x) => html`<tr>
       <td><b>${x.produit}</b>${x.fournisseur ? html`<br><span class="doux petit">${x.fournisseur}</span>` : ''}</td><td>${x.restant > 0 ? etiquetteDate(x.lot) : html`<span class="tag">Épuisé</span>`}</td>
-      <td class="n">${x.commande == null ? '–' : nf.format(x.commande)}</td><td class="n">${x.recu == null ? '–' : nf.format(x.recu)}</td><td class="n"><b>${qte(x.restant, x.unite)}</b></td><td>${x.lieu}</td></tr>`)}</tbody></table></div>`
+      <td class="n">${x.commande == null ? '–' : nf.format(x.commande)}</td><td class="n">${x.recu == null ? '–' : nf.format(x.recu)}</td><td class="n"><b>${qte(x.restant, x.unite)}</b>${enColis(x.restant, D.parId.get(x.lot.produitId)) ? html`<br><span class="doux petit">${enColis(x.restant, D.parId.get(x.lot.produitId))}</span>` : ''}</td><td>${x.lieu}</td><td class="sansimpr">${v.par === 'lot' ? html`<button class="b" data-a="corriger" data-id="${x.lot.id}">Corriger</button>` : ''}</td></tr>`)}</tbody></table></div>`
     : html`<p class="vide">Aucun stock ne correspond à ces filtres.</p>`}`;
 }
 
@@ -613,8 +646,74 @@ function pageMachine() {
       const lots = D.lotsMachine(p.id);
       return html`<div class="carte"><div class="rang"><h2 class="pousse">${p.nom}</h2><b class="nb" style="font-size:1.3rem">${qte(M.totalQte(lots), p.unite)}</b><button class="b" data-a="remplir" data-id="${p.id}">Ajouter</button></div>
         ${lots.map((l) => html`<div class="item" style="margin-top:10px"><div class="pousse"><span class="nb">${qte(l.qte, p.unite)}</span> ${etiquetteDate(l)}</div><button class="b" data-a="retirerMachine" data-id="${l.id}">Remettre en réserve</button><button class="b" data-a="jeter" data-id="${l.id}">Perte</button></div>`)}</div>`;
-    })}</div>` : html`<p class="vide">La machine est vide. « Remplir la machine » y met des produits de la réserve, avec leurs dates.</p>`}${dernieresSaisies('transfert')}`;
+    })}</div>` : html`<p class="vide">La machine est vide. « Remplir la machine » y met des produits de la réserve, avec leurs dates.</p>`}${dernieresSaisies('transfert', (m) => /machine|réserve/i.test(m.commentaire))}`;
 }
+
+// ── En cuisine ──
+const PREPARER = {
+  degeler: { etat: 'degele', titre: 'Dégeler', conseil: 'Au frigo, à 4 °C maximum. Jamais à température ambiante, sauf le pain.' },
+  ouvrir: { etat: 'ouvert', titre: 'Ouvrir', conseil: "Suivre la durée indiquée sur l'emballage." },
+  rechauffer: { etat: 'rechauffe', titre: 'Réchauffer', conseil: "60 °C minimum à cœur. À consommer aujourd'hui, sans garder les restes." },
+};
+function pageCuisine() {
+  const lots = D.lots.filter(M.enCuisine).sort((a, b) => a.limite.localeCompare(b.limite));
+  return html`${entete('En cuisine')}
+    <div class="rang" style="margin-bottom:16px">${Object.entries(PREPARER).map(([k, x]) => html`<a class="b fort pousse" style="min-height:66px" href="#/${k}">${x.titre}</a>`)}</div>
+    ${lots.length ? html`<div class="pile">${lots.map((l) => {
+      const p = D.parId.get(l.produitId);
+      return html`<div class="carte rang"><div class="pousse"><h2>${p.nom}</h2><span class="nb">${qte(l.qte, p.unite)}</span> ${etiquetteDate(l)}</div>
+        ${l.etat === 'degele' && D.statut(l) !== 'perime' ? html`<button class="b" data-a="rechaufferLot" data-id="${l.id}">Réchauffer</button>` : ''}
+        <button class="b fort" data-a="utilise" data-id="${l.id}">Utilisé</button><button class="b" data-a="jeter" data-id="${l.id}">Jeté</button></div>`;
+    })}</div>` : html`<p class="vide">Rien en cours. Choisir Dégeler, Ouvrir ou Réchauffer pour commencer.</p>`}
+    ${dernieresSaisies('transfert', (m) => Object.values(M.ETATS).includes(m.commentaire))}`;
+}
+
+function feuillePreparer(p, action, lot = null) {
+  const { etat, titre, conseil } = PREPARER[action];
+  const lots = lot ? [lot] : D.lotsDe(p.id), dispo = M.totalQte(lots.filter((l) => !M.estPerime(l, D.auj)));
+  if (!dispo) throw new Error(`${p.nom} : rien d'utilisable en stock.`);
+  const fixe = etat === 'degele' ? p.joursDegele || M.JOURS_DEGELE : etat === 'rechauffe' ? 1 : null;
+  return feuille(`${titre} : ${p.nom}`, html`<form class="pile"><p>${lot ? 'Dégelé' : 'En stock'} : <b>${qte(dispo, p.unite)}</b></p>
+    ${compteurQte(lot ? lot.qte : Math.min(p.pas, dispo), p.unite)}
+    ${lot ? '' : html`<div class="rang">${raccourcis(p, M.ETATS[etat]).map((q) => html`<button type="button" class="b" data-q="${q}">${nf.format(q)}</button>`)}</div>`}
+    ${fixe ? '' : html`<label class="champ">À utiliser dans combien de jours ?<input name="jours" inputmode="decimal" autocomplete="off" value="${champNb(p.joursOuvert)}"></label>`}
+    <div class="bandeau info" style="margin:0"><span><span data-recap></span><br>${conseil}</span></div>
+    ${puces()}<p class="erreur" role="alert"></p><button class="b fort grand" data-ok>${titre}</button></form>`, (d, fermer) => {
+    const jours = () => fixe || M.lireNombre($('[name=jours]', d).value);
+    const maj = () => {
+      const q = M.lireNombre($('[name=qte]', d).value) || 0, a = M.allouer(lots, q, { auj: D.auj });
+      const ou = a.prises.map((x) => `${qte(x.qte, p.unite)} ${x.lot.limite ? 'dégelé' : `${x.lot.date ? `daté du ${jourFr(x.lot.date)}` : 'sans date connue'} (${D.ou(x.lot)})`}`).join(', puis ');
+      const limites = jours() > 0 ? a.prises.map((x) => +M.limiteCuisine(etat, jours(), x.lot)) : [];
+      $('[data-recap]', d).textContent = a.manque ? `Il n'y a que ${qte(dispo, p.unite)}.` : [ou && `Prendre ${ou}.`, limites.length && `À utiliser avant le ${moment(new Date(Math.min(...limites)).toISOString())}.`].filter(Boolean).join(' ');
+      $('[data-ok]', d).disabled = !(q > 0) || a.manque > 0;
+    };
+    brancherCompteur(d, p.pas, maj); brancherPuces(d); maj();
+    d.querySelectorAll('[data-q]').forEach((b) => { b.onclick = () => { $('[name=qte]', d).value = champNb(+b.dataset.q); maj(); }; });
+    if (!fixe) $('[name=jours]', d).oninput = maj;
+    soumettre(d, fermer, async (f) => {
+      if (!nomActif()) throw new Error('Choisir un prénom.');
+      const q = exigerNombre(f.get('qte'), 'Quantité'), j = jours();
+      if (!(j > 0)) throw new Error("Indiquer dans combien de jours l'utiliser.");
+      choisirNom(nomActif());
+      await M.preparer({ produitId: p.id, qte: q, etat, jours: j, par: nomActif(), lotId: lot?.id });
+      dire(`${M.ETATS[etat]} : ${qte(q, p.unite)} ${p.nom}`);
+    });
+  });
+}
+
+const feuilleUtilise = (l) => {
+  const p = D.parId.get(l.produitId);
+  return feuille(`Utilisé : ${p.nom}`, html`<form class="pile"><p>En cuisine : <b>${qte(l.qte, p.unite)}</b> ${etiquetteDate(l)}</p>${compteurQte(l.qte, p.unite)}${puces()}<p class="erreur" role="alert"></p><button class="b fort grand">Utilisé</button></form>`, (d, fermer) => {
+    brancherCompteur(d, p.pas, () => {}); brancherPuces(d);
+    soumettre(d, fermer, async (f) => {
+      if (!nomActif()) throw new Error('Choisir un prénom.');
+      const q = exigerNombre(f.get('qte'), 'Quantité');
+      choisirNom(nomActif());
+      await M.utiliser({ lotId: l.id, qte: q, par: nomActif() });
+      dire(`Utilisé : ${qte(q, p.unite)} ${p.nom}`);
+    });
+  });
+};
 
 const pageReleve = () => html`${entete('Relevé de la machine', html`<a class="b" href="#/machine">Retour</a>`)}
   <p style="margin-bottom:14px">Indiquer ce qui <b>reste</b> dans la machine. La différence est comptée comme vendue. Un produit laissé vide n'est pas modifié.</p>
@@ -629,7 +728,7 @@ function feuilleRemplir(p) {
     <div class="bandeau info" style="margin:0" data-recap></div>${compteurQte(1, p.unite)}${puces()}<p class="erreur" role="alert"></p><button class="b fort grand" data-ok>Mettre dans la machine</button></form>`, (d, fermer) => {
     const maj = () => {
       const q = M.lireNombre($('[name=qte]', d).value) || 0, a = M.allouer(lots, q, { auj: D.auj });
-      $('[data-recap]', d).textContent = a.manque ? `Il n'y a que ${qte(dispo, p.unite)} en réserve.` : a.prises.length ? `Prendre ${a.prises.map((x) => `${qte(x.qte, p.unite)} ${x.lot.date ? `daté du ${jourFr(x.lot.date)}` : 'sans date connue'}`).join(', puis ')}. Placer les plus anciens devant.` : 'Choisir une quantité.';
+      $('[data-recap]', d).textContent = a.manque ? `Il n'y a que ${qte(dispo, p.unite)} en réserve.` : a.prises.length ? `Prendre ${a.prises.map((x) => `${qte(x.qte, p.unite)} ${x.lot.date ? `daté du ${jourFr(x.lot.date)}` : 'sans date connue'} (${D.ou(x.lot)})`).join(', puis ')}. Placer les plus anciens devant.` : 'Choisir une quantité.';
       $('[data-ok]', d).disabled = !(q > 0) || a.manque > 0;
     };
     brancherCompteur(d, 1, maj); brancherPuces(d); maj();
@@ -643,36 +742,113 @@ function feuilleRemplir(p) {
   });
 }
 
-// ── Inventaire ──
+// ── Inventaire : on choisit un endroit, puis on touche chaque produit ──
 function pageInventaire() {
-  const zones = D.zones.map((z) => ({ z, n: D.actifs.filter((p) => p.zone === z).length, der: D.inventaires[z], rec: D.actifs.some((p) => p.zone === z && p.aRecompter) })).filter((x) => x.n);
-  const prochaine = [...zones].sort((a, b) => b.rec - a.rec || (a.der?.le || '').localeCompare(b.der?.le || ''))[0];
-  return html`${entete('Inventaire et ajustement', html`<a class="b" href="#/catalogue">Catalogue</a>`)}
-    <p style="margin-bottom:14px">Compter une zone par semaine suffit pour garder un stock juste.</p>
-    <div class="pile">${zones.length ? zones.map((x) => html`<div class="carte rang"><div class="pousse"><h2>${x.z}</h2>${accord(x.n, 'produit')} · ${x.der ? `compté le ${jourFr(x.der.le)} par ${x.der.par}, ${accord(x.der.ecarts, 'écart')}` : 'jamais compté'}</div>
-      ${x === prochaine ? html`<span class="tag alerte">À compter en premier</span>` : ''}<a class="b ${x === prochaine ? 'fort' : ''}" href="#/zone/${encodeURIComponent(x.z)}">Compter</a></div>`) : html`<p class="vide">Le catalogue est vide.</p>`}</div>`;
+  const ligne = (x) => {
+    const faits = Object.keys(D.comptages[x.id] || {}).length, der = D.inventaires[x.id], n = new Set(D.lots.filter((l) => M.enReserve(l) && l.emplacement === x.id).map((l) => l.produitId)).size;
+    return html`<div class="carte rang"><div class="pousse"><h2>${x.nom}</h2>${accord(n, 'produit')} en stock · ${faits ? html`<span class="tag bientot">Comptage en cours : ${accord(faits, 'produit')}</span>` : der ? `compté le ${jourFr(M.dateLocale(new Date(der.le)))} par ${der.par}` : 'jamais compté'}</div>
+      <a class="b ${faits ? 'fort' : ''}" href="#/zone/${x.id}">${faits ? 'Continuer' : 'Compter'}</a></div>`;
+  };
+  return html`${entete('Inventaire', html`<a class="b" href="#/catalogue">Catalogue</a>`)}
+    <p style="margin-bottom:14px">Choisir un endroit, puis toucher chaque produit présent. Chaque comptage est enregistré tout de suite. Ce qui est dégelé, ouvert ou réchauffé se suit dans « En cuisine ».</p>
+    <div class="pile">${D.places.map(ligne)}</div>`;
 }
 
-let brouillon = null;
-async function pageZone(z) {
-  brouillon = await lireMeta('brouillonInventaire');
-  if (brouillon?.zone !== z || M.dateLocale(new Date(brouillon.le)) !== D.auj) brouillon = { zone: z, le: Date.now(), comptes: {} };
-  const liste = D.actifs.filter((p) => p.zone === z);
-  return html`${entete(`Compter : ${z}`, html`<a class="b" href="#/inventaire">Retour</a>`)}
-    <p style="margin-bottom:14px">Indiquer ce qu'il y a réellement, périmés compris. Un produit laissé vide n'est pas modifié. S'il y en a plus que prévu, une case s'ouvre pour la date.</p>
-    <div class="carte">${liste.map((p) => {
-      const t = M.totalQte(D.lotsDe(p.id)), c = brouillon.comptes[p.id];
-      return html`<div class="item"><div class="pousse"><b>${p.nom}</b><br><span class="doux nb">Stock connu : ${qte(t, p.unite)}</span></div>
-        <button class="b" data-a="juste" data-id="${p.id}">C'est juste</button><input style="width:120px;text-align:center;font-weight:700" data-compte="${p.id}" inputmode="decimal" autocomplete="off" aria-label="Quantité comptée, ${p.nom}" value="${champNb(c?.compte)}"><input style="width:150px" class="${c && c.compte > c.theorique && p.typeDate !== 'aucune' ? '' : 'cache'}" data-date data-date-compte="${p.id}" inputmode="numeric" autocomplete="off" placeholder="${p.typeDate} JJMMAA" aria-label="${p.typeDate}, ${p.nom}" value="${jourFr(c?.date)}"><span style="width:5.2em">${pluriel(2, lib(p.unite))}</span></div>`;
+function pageZone(id) {
+  const place = D.place(id);
+  if (!place) return html`${entete('Emplacement introuvable')}<a class="b" href="#/inventaire">Retour</a>`;
+  const ici = (p) => D.lotsDe(p.id).filter((l) => l.emplacement === id);
+  const faits = D.comptages[id] || {};
+  const liste = D.actifs.filter((p) => p.zone === place.famille || ici(p).length || faits[p.id])
+    .sort((a, b) => !!faits[a.id] - !!faits[b.id] || (ici(b).length > 0) - (ici(a).length > 0) || a.nom.localeCompare(b.nom, 'fr'));
+  return html`${entete(place.nom, html`<a class="b" href="#/inventaire">Retour</a>`)}
+    <div class="rang" style="margin-bottom:12px"><input class="pousse" style="width:auto" type="search" data-chercher placeholder="Rechercher un produit" aria-label="Rechercher un produit"><button class="b" data-a="compterAutre" data-id="${id}">+ Autre produit</button></div>
+    <div class="pile" style="gap:8px">${liste.map((p) => {
+      const lots = ici(p);
+      return html`<button class="b compter" data-a="compter" data-id="${p.id}" data-s="${id}" data-nom="${M.normaliser(p.nom)}"><span class="pousse"><b>${p.nom}</b><br><span class="doux petit">${lots.length ? `${qte(M.totalQte(lots), p.unite)}${lots.length > 1 ? `, ${lots.length} dates` : ''}` : 'Rien ici'}</span></span>${faits[p.id] ? html`<span class="tag fait">Compté</span>` : ''}</button>`;
     })}</div>
-    <div class="pied"><button class="b fort grand" data-a="validerZone" data-id="${z}">Valider l'inventaire</button></div>`;
+    <div class="pied"><button class="b fort grand" data-a="finirZone" data-id="${id}">J'ai fini : ${place.nom}</button></div>`;
 }
-const noterCompte = async (id, compte) => {
-  if (compte === null) delete brouillon.comptes[id];
-  else brouillon.comptes[id] = { ...brouillon.comptes[id], compte, theorique: M.totalQte(D.lotsDe(id)) };
-  const c = brouillon.comptes[id];
-  $(`[data-date-compte="${id}"]`)?.classList.toggle('cache', !(c && c.compte > c.theorique && D.parId.get(id).typeDate !== 'aucune'));
-  await ecrireMeta('brouillonInventaire', brouillon);
+
+/** Comptage d'un produit à un endroit : une ligne par date, en colis entiers et à l'unité. */
+function feuilleCompter(p, placeId) {
+  const lots = D.lotsDe(p.id).filter((l) => l.emplacement === placeId);
+  const colis = p.contenance > 1 || p.unite === 'pce', un = pluriel(2, lib(p.unite));
+  const rang = (l) => {
+    const taille = p.contenance > 1 ? p.contenance : null, n = l && taille ? Math.floor(l.qte / taille) : 0;
+    return html`<div class="carte rangcompte" data-rang data-lot="${l?.id || ''}" data-connu="${l?.qte ?? ''}"><div class="grille">
+      ${colis ? html`<label class="champ">${pluriel(2, p.contenance > 1 ? p.nomColis : 'paquet')} entiers<input name="n" inputmode="decimal" autocomplete="off" value="${n || ''}"></label>
+        <label class="champ">de combien ?<input name="t" inputmode="decimal" autocomplete="off" value="${champNb(taille)}"></label>` : ''}
+      <label class="champ">${colis ? html`+ ${un}` : `Combien de ${un} ?`}<input name="d" inputmode="decimal" autocomplete="off" value="${l ? champNb(M.arr(l.qte - n * (taille || 0))) : ''}"></label>
+      ${p.typeDate === 'aucune' ? '' : html`<label class="champ">${l?.typeDate || p.typeDate}<input name="date" data-date inputmode="numeric" autocomplete="off" placeholder="JJMMAA" value="${jourFr(l?.date)}"><span class="aide" data-lu></span></label>`}</div>
+      <p><b data-total></b>${l ? html` <span class="doux">· connu : ${qte(l.qte, p.unite)}</span>` : ''}</p></div>`;
+  };
+  return feuille(p.nom, html`<form class="pile"><p>${D.place(placeId).nom}. Un paquet entamé se compte à l'unité${p.unite === 'pce' ? '' : ` ou en décimales (0,5 ${lib(p.unite)})`}.</p>
+    <div class="pile" data-rangs>${lots.length ? lots.map(rang) : rang()}</div>
+    ${p.typeDate === 'aucune' ? '' : html`<div><button type="button" class="b" data-plus>+ Une autre date</button></div>`}
+    ${puces()}<p class="erreur" role="alert"></p><button class="b fort grand">Enregistrer</button></form>`, (d, fermer) => {
+    const val = (r, nom) => {
+      const i = $(`[name=${nom}]`, r);
+      return i ? exigerNombre(i.value, 'Quantité', true) || 0 : 0;
+    };
+    const total = (r) => M.arr(val(r, 'n') * val(r, 't') + val(r, 'd'));
+    const maj = () => d.querySelectorAll('[data-rang]').forEach((r) => {
+      let t = '';
+      try { t = `= ${qte(total(r), p.unite)}`; } catch { t = 'Nombre non valide'; }
+      $('[data-total]', r).textContent = t;
+    });
+    d.addEventListener('input', maj); brancherPuces(d); maj();
+    const plus = $('[data-plus]', d);
+    if (plus) plus.onclick = () => { $('[data-rangs]', d).insertAdjacentHTML('beforeend', rang().t); maj(); $('[data-rang]:last-child input', d).focus(); };
+    soumettre(d, fermer, async () => {
+      if (!nomActif()) throw new Error('Choisir un prénom.');
+      const lignes = [], nouveaux = [];
+      for (const r of d.querySelectorAll('[data-rang]')) {
+        if (val(r, 'n') > 0 && !(val(r, 't') > 0)) throw new Error('Indiquer combien il y en a par paquet.');
+        const q = total(r), date = p.typeDate === 'aucune' ? undefined : exigerDate($('[name=date]', r)?.value);
+        if (q < 0) throw new Error('Une quantité ne peut pas être négative.');
+        if (r.dataset.lot) lignes.push({ lotId: r.dataset.lot, compte: q, theorique: +r.dataset.connu, date });
+        else nouveaux.push({ qte: q, date });
+      }
+      choisirNom(nomActif());
+      await M.compterProduit({ produitId: p.id, emplacement: placeId, lignes, nouveaux, par: nomActif() });
+      dire(`${p.nom} : compté`);
+    });
+  });
+}
+
+/** Une seule fenêtre pour corriger une erreur sur un lot. */
+function feuilleCorriger(l) {
+  const p = D.parId.get(l.produitId), machine = !M.enReserve(l);
+  return feuille(`Corriger : ${p.nom}`, html`<form class="pile"><p>${D.ou(l)} · en stock : <b>${qte(l.qte, p.unite)}</b></p>${compteurQte(l.qte, p.unite)}
+    ${l.limite ? html`<div>${etiquetteDate(l)}</div>` : ''}<div class="grille">${l.limite ? '' : html`${choixType(l.typeDate)}${champDate(l)}`}${machine ? '' : choixPlace(l.emplacement)}</div>
+    ${puces()}<p class="erreur" role="alert"></p><button class="b fort grand">Enregistrer la correction</button>
+    <div class="rang">${machine || !(l.qte > 0) ? '' : html`<button type="button" class="b pousse" data-suite="deplacer">Déplacer une partie</button>`}${l.qte > 0 ? html`<button type="button" class="b pousse" data-suite="jeter">Sortir en perte</button>` : ''}</div></form>`, (d, fermer) => {
+    brancherCompteur(d, p.pas, () => {}); brancherPuces(d);
+    d.querySelectorAll('[data-suite]').forEach((b) => { b.onclick = () => fermer(b.dataset.suite); });
+    soumettre(d, fermer, async (f) => {
+      if (!nomActif()) throw new Error('Choisir un prénom.');
+      const typeDate = l.limite ? l.typeDate : f.get('typeDate'), date = l.limite ? l.date : typeDate === 'aucune' ? null : exigerDate(f.get('date'));
+      choisirNom(nomActif());
+      await M.corrigerLot({ lotId: l.id, qte: exigerNombre(f.get('qte'), 'Quantité'), theorique: l.qte, typeDate, date, ...(machine ? {} : { emplacement: f.get('emplacement') }), par: nomActif() });
+      dire(`${p.nom} : corrigé`);
+    });
+  });
+}
+
+const feuilleDeplacer = (l) => {
+  const p = D.parId.get(l.produitId);
+  return feuille(`Déplacer : ${p.nom}`, html`<form class="pile"><p>Depuis : <b>${D.ou(l)}</b></p>${compteurQte(l.qte, p.unite)}${choixPlace(D.places.find((x) => x.id !== l.emplacement)?.id)}
+    ${puces()}<p class="erreur" role="alert"></p><button class="b fort grand">Déplacer</button></form>`, (d, fermer) => {
+    brancherCompteur(d, p.pas, () => {}); brancherPuces(d);
+    soumettre(d, fermer, async (f) => {
+      if (!nomActif()) throw new Error('Choisir un prénom.');
+      if (f.get('emplacement') === l.emplacement) throw new Error('Choisir un autre endroit.');
+      choisirNom(nomActif());
+      await M.deplacerLot({ lotId: l.id, qte: exigerNombre(f.get('qte'), 'Quantité'), emplacement: f.get('emplacement'), par: nomActif() });
+      dire(`${p.nom} : déplacé`);
+    });
+  });
 };
 
 // ── Catalogue, réglages, échanges ──
@@ -682,12 +858,13 @@ const pageCatalogue = () => html`${entete('Catalogue', html`<button class="b for
 
 const pageReglages = () => html`${entete('Réglages', html`<a class="b" href="#/catalogue">Catalogue</a>`)}
   <form class="carte pile" data-form="reglages"><label class="champ">Prénoms <small>séparés par une virgule ; « Étudiant » est ajouté d'office</small><input name="prenoms" value="${D.reglages.prenoms.join(', ')}"></label>
-    <label class="champ">Zones de rangement <small>séparées par une virgule</small><input name="zones" value="${D.reglages.zones.join(', ')}"></label>
-    <label class="champ">Alerte « à consommer » (jours)<input name="jours" inputmode="numeric" value="${D.reglages.joursAlerte}"></label>
+    <div><b>Emplacements</b><p class="aide">Vider un nom pour le retirer.</p><div class="pile" style="gap:8px;margin-top:6px">${[...D.places, { id: '', nom: '', famille: 'Frigo' }].map((x) => html`<div class="rang" style="flex-wrap:nowrap" data-place="${x.id}"><input class="pousse" name="placeNom" aria-label="Nom de l'emplacement" placeholder="Ajouter un emplacement" value="${x.nom}"><select name="placeFamille" aria-label="Type" style="width:180px">${M.FAMILLES.map((f) => html`<option ${f === x.famille ? 'selected' : ''}>${f}</option>`)}</select></div>`)}</div></div>
+    <div class="grille"><label class="champ">Alerte DLC (jours avant)<input name="joursDLC" inputmode="numeric" value="${D.reglages.joursDLC}"></label><label class="champ">Alerte DDM (jours avant)<input name="joursDDM" inputmode="numeric" value="${D.reglages.joursDDM}"></label></div>
     <label class="champ">Nouveau code PIN <small>laisser vide pour le garder</small><input name="pin" type="password" inputmode="numeric" autocomplete="new-password"></label>
     <button class="b fort">Enregistrer</button></form>
   <section><h2>Après les essais</h2><div class="carte rang"><p class="pousse">Efface lots, mouvements, bons et reliquats. Garde le catalogue et les réglages.</p><button class="b danger" data-a="vider">Remettre le stock à zéro</button></div>
-    <div class="carte rang" style="margin-top:12px"><p class="pousse">Efface aussi tous les produits, par exemple pour importer un nouveau catalogue.</p><button class="b danger" data-a="viderTout">Tout effacer, catalogue compris</button></div></section>`;
+    <div class="carte rang" style="margin-top:12px"><p class="pousse">Efface aussi tous les produits, par exemple pour importer un nouveau catalogue.</p><button class="b danger" data-a="viderTout">Tout effacer, catalogue compris</button></div></section>
+  <p class="doux" style="margin-top:20px">Version ${VERSION_APP}</p>`;
 
 async function pageEchange() {
   const copie = await E.lireInstantane();
@@ -790,7 +967,7 @@ async function recevoirPartage() {
   }
   if (!fichiers.length) return;
   if (!D.pret) throw new Error("Terminer d'abord la première configuration, puis partager à nouveau.");
-  if (await exigerPin()) await importerDocuments(fichiers);
+  await importerDocuments(fichiers);
 }
 
 // ── Actions des boutons ──
@@ -812,9 +989,8 @@ const A = {
     await A[action](p.id);
   },
   entree: async () => { const p = await choisirProduit({ creation: {} }); if (p) await feuilleEntree(p); },
-  importerBon: async () => { if (await exigerPin()) await importerDocuments(await lireFichiers(true)); },
+  importerBon: async () => importerDocuments(await lireFichiers(true)),
   collerMail: async () => {
-    if (!(await exigerPin())) return;
     const bon = await feuille('Coller un mail Cofeo', html`<form class="pile"><p>Dans le mail « Confirmation de votre commande », tout sélectionner, copier, puis coller ici.</p><textarea name="t" rows="8" aria-label="Texte du mail"></textarea><p class="erreur" role="alert"></p><button class="b fort grand">Lire le mail</button></form>`,
       (d, fermer) => soumettre(d, fermer, async (f) => { const r = F.analyserMail(f.get('t')); if (r.info) throw new Error(r.info); return r; }));
     if (bon?.lignes) await importerDocuments([{ nom: 'Mail Cofeo', octets: new TextEncoder().encode(JSON.stringify(bon)).buffer }]);
@@ -829,6 +1005,11 @@ const A = {
   },
   imprimer: () => { print(); return false; },
   remplir: (id) => feuilleRemplir(D.parId.get(id)),
+  degeler: async (id) => { if (await feuillePreparer(D.parId.get(id), 'degeler')) location.hash = '#/cuisine'; },
+  ouvrir: async (id) => { if (await feuillePreparer(D.parId.get(id), 'ouvrir')) location.hash = '#/cuisine'; },
+  rechauffer: async (id) => { if (await feuillePreparer(D.parId.get(id), 'rechauffer')) location.hash = '#/cuisine'; },
+  rechaufferLot: (id) => { const l = D.lots.find((x) => x.id === id); return feuillePreparer(D.parId.get(l.produitId), 'rechauffer', l); },
+  utilise: (id) => feuilleUtilise(D.lots.find((x) => x.id === id)),
   retirerMachine: async (id) => {
     const l = D.lots.find((x) => x.id === id), p = D.parId.get(l.produitId), par = await exigerPersonne();
     if (par) await feuille(`Remettre en réserve : ${p.nom}`, html`<form class="pile">${compteurQte(l.qte, p.unite)}<p class="erreur" role="alert"></p><button class="b fort grand">Remettre en réserve</button></form>`, (d, fermer) => {
@@ -858,7 +1039,7 @@ const A = {
     const avant = new Set(D.produits.map((p) => p.id)), nouveaux = { has: (x) => !avant.has(x) };
     const bon = bonActif(), l = bon.lignes.find((x) => x.id === id);
     const p = await choisirProduit({ titre: `Associer « ${l.libelle} »`, tousProduits: true, creation: {
-      nom: l.libelle.charAt(0) + l.libelle.slice(1).toLowerCase().replace(/(\d)l\b/g, '$1L'), unite: l.uniteStock || 'pce', nomColis: l.uniteColis, contenance: l.contenanceBon || l.suggestion, ...(l.nonAlimentaire ? { suivi: false, zone: D.zones.includes('Entretien') ? 'Entretien' : D.reglages.zones[0] } : {}),
+      nom: l.libelle.charAt(0) + l.libelle.slice(1).toLowerCase().replace(/(\d)l\b/g, '$1L'), unite: l.uniteStock || 'pce', nomColis: l.uniteColis, contenance: l.contenanceBon || l.suggestion, ...(l.nonAlimentaire ? { suivi: false, zone: 'Entretien' } : {}),
       typeDate: l.typeDateBon || 'DLC', codesBarres: l.codeBarre ? [l.codeBarre] : [], prixRef: null } });
     if (!p) return;
     const c = M.champsAssociation(l, p, bon.fournisseur);
@@ -876,7 +1057,7 @@ const A = {
     if (perimes.length && !(await confirmer('DLC dépassée à la réception', `${perimes.map((l) => l.libelle).join(', ')} : marquer plutôt « Refusé ». Entrer en stock quand même ?`, 'Entrer quand même', true))) return;
     const par = await exigerPersonne();
     if (!par) return;
-    await M.cloturerReception(id, par);
+    await M.cloturerReception(id, par, D.defaut);
     const n = bon.lignes.filter((l) => M.arr(l.qteCommandee - M.qteRecue(l)) > 0).length;
     dire(n ? `Livraison en stock, ${accord(n, 'reliquat')} à suivre` : 'Livraison entrée en stock');
     vue.onglet = n ? 'reliquats' : 'bons';
@@ -888,30 +1069,31 @@ const A = {
     if (p) await feuilleEntree(p, r);
   },
   clore: async (id, b) => { const par = await exigerPersonne(); if (par && await confirmer('Clore ce reliquat ?', b.dataset.s === 'credite' ? 'Le fournisseur a fait une note de crédit ou ne facture pas.' : 'Ni relivraison ni crédit attendu.')) await M.cloreReliquat(id, b.dataset.s, par); },
-  juste: async (id) => { const t = M.totalQte(D.lotsDe(id)); $(`[data-compte="${id}"]`).value = champNb(t); await noterCompte(id, t); return false; },
-  validerZone: async (z) => {
-    const mauvais = [...document.querySelectorAll('[data-compte]')].filter((i) => i.value.trim() && !(M.lireNombre(i.value) >= 0));
-    if (mauvais.length) { mauvais[0].focus(); throw new Error('Une quantité comptée est illisible.'); }
-    const c = Object.entries(brouillon.comptes).map(([produitId, x]) => ({ produitId, ...x }));
-    if (!c.length) throw new Error("Aucun produit compté.");
-    const ecarts = c.filter((x) => x.compte !== x.theorique);
-    const detail = ecarts.map((x) => { const p = D.parId.get(x.produitId), d = M.arr(x.compte - x.theorique); return `${p.nom} ${d > 0 ? '+' : ''}${qte(d, p.unite)}`; }).join(', ');
-    if (!(await confirmer('Valider le comptage ?', `${accord(c.length, 'produit')} compté${c.length > 1 ? 's' : ''}. ${ecarts.length ? `Ajustements : ${detail}.` : 'Aucun écart.'}`))) return false;
-    if (!(await exigerPin())) return false;
+  compter: (id, b) => feuilleCompter(D.parId.get(id), b.dataset.s),
+  compterAutre: async (placeId) => { const p = await choisirProduit({ creation: { zone: D.place(placeId).famille } }); if (p) await feuilleCompter(D.parId.get(p.id), placeId); },
+  recompter: (id) => { const p = D.parId.get(id); return feuilleCompter(p, D.lotsDe(id)[0]?.emplacement || D.defaut(p)); },
+  corriger: async (id) => {
+    const l = D.tousLots.find((x) => x.id === id), suite = await feuilleCorriger(l);
+    if (suite === 'deplacer') await feuilleDeplacer(l);
+    if (suite === 'jeter') await feuillePerte(D.parId.get(l.produitId), id);
+  },
+  finirZone: async (id) => {
+    const oublies = D.actifs.filter((p) => !(D.comptages[id] || {})[p.id] && D.lotsDe(p.id).some((l) => l.emplacement === id));
+    if (oublies.length && !(await confirmer('Des produits ne sont pas comptés', `${oublies.map((p) => p.nom).join(', ')} : leur stock connu sera gardé tel quel.`, 'Terminer quand même'))) return false;
     const par = await exigerPersonne();
     if (!par) return false;
-    await M.validerInventaire(z, c, par);
-    dire('Inventaire enregistré');
+    await M.terminerInventaire(id, par);
+    dire(`${D.place(id).nom} : inventaire terminé`);
     location.hash = '#/inventaire';
   },
   nouveauProduit: () => formProduit(),
-  modifierProduit: async (id) => { if (await exigerPin()) await formProduit(D.parId.get(id)); },
+  modifierProduit: (id) => formProduit(D.parId.get(id)),
   archiver: async (id) => { if (await exigerPin() && await confirmer('Retirer ce produit ?', `${D.parId.get(id).nom} disparaît des écrans. Son historique est conservé.`, 'Retirer', true)) await M.archiverProduit(id); },
   lots: async (id) => {
     const p = D.parId.get(id);
-    const lot = await feuille(`Lots : ${p.nom}`, html`${D.lotsDe(id).length ? D.lotsDe(id).map((l) => html`<div class="item"><div class="pousse"><b class="nb">${qte(l.qte, p.unite)}</b> ${etiquetteDate(l)}<br><span class="doux">Entré le ${jourFr(M.dateLocale(new Date(l.entreeLe)))}${l.lotFournisseur ? ` · lot ${l.lotFournisseur}` : ''}${l.prixUnitaire != null ? ` · ${euros(l.prixUnitaire)}/${lib(p.unite)}${l.prixEstime ? ' estimé' : ''}` : ''}</span></div><button class="b" data-l="${l.id}">Changer la date</button></div>`) : html`<p class="vide">Aucun lot en stock.</p>`}`,
+    const lot = await feuille(`Lots : ${p.nom}`, html`${D.lotsDe(id).length ? D.lotsDe(id).map((l) => html`<div class="item"><div class="pousse"><b class="nb">${qte(l.qte, p.unite)}</b> ${etiquetteDate(l)}<br><span class="doux">${D.ou(l)} · entré le ${jourFr(M.dateLocale(new Date(l.entreeLe)))}${l.lotFournisseur ? ` · lot ${l.lotFournisseur}` : ''}${l.prixUnitaire != null ? ` · ${euros(l.prixUnitaire)}/${lib(p.unite)}${l.prixEstime ? ' estimé' : ''}` : ''}</span></div><button class="b" data-l="${l.id}">Corriger</button></div>`) : html`<p class="vide">Aucun lot en stock.</p>`}`,
       (d, fermer) => d.querySelectorAll('[data-l]').forEach((b) => { b.onclick = () => fermer(b.dataset.l); }));
-    if (lot && lot !== true) await A.dater(lot);
+    if (lot && lot !== true) await A.corriger(lot);
   },
   envoyer: async () => {
     const fichier = new File([await E.creerSauvegarde()], `stock-mozaik-${horodatage()}.txt`, { type: 'text/plain' }); // Chrome refuse de partager un .json
@@ -928,7 +1110,6 @@ const A = {
   },
   csv: async (type) => telecharger(type === 'catalogue' ? E.exporterCatalogue(D.produits) : await E.exporterTableau(type), `${type}-${D.auj}.csv`, 'text/csv'),
   importerCatalogue: async () => {
-    if (D.pret && !(await exigerPin())) return;
     const t = await lireFichier();
     if (t) { const r = await E.importerCatalogue(t); dire(`Catalogue : ${accord(r.ajoutes, 'ajout')}, ${accord(r.modifies, 'mise')} à jour`); }
   },
@@ -962,11 +1143,16 @@ const FORMS = {
   },
   pinSeul: async (f) => { if (f.get('pin') !== f.get('pin2')) throw new Error('Les deux codes sont différents.'); await definirPin(f.get('pin')); navigator.storage?.persist?.(); },
   reglages: async (f) => {
-    const zones = decouper(f.get('zones')), prenoms = decouper(f.get('prenoms')).filter((x) => x !== 'Étudiant'), joursAlerte = M.lireNombre(f.get('jours'));
-    if (!zones.length || !(joursAlerte >= 0)) throw new Error('Vérifier les zones et le nombre de jours.');
+    const prenoms = decouper(f.get('prenoms')).filter((x) => x !== 'Étudiant'), joursDLC = M.lireNombre(f.get('joursDLC')), joursDDM = M.lireNombre(f.get('joursDDM'));
+    if (!(joursDLC >= 0) || !(joursDDM >= 0)) throw new Error("Vérifier les jours d'alerte.");
+    const noms = f.getAll('placeNom'), familles = f.getAll('placeFamille'), ids = [...D.places.map((x) => x.id), ''];
+    const emplacements = noms.map((nom, i) => ({ id: ids[i] || M.nouvelId(), nom: nom.trim(), famille: familles[i] })).filter((x) => x.nom);
+    const retire = D.places.find((x) => !emplacements.some((e) => e.id === x.id) && D.lots.some((l) => l.emplacement === x.id));
+    if (retire) throw new Error(`« ${retire.nom} » contient encore du stock : le déplacer d'abord.`);
+    if (!emplacements.length) throw new Error('Garder au moins un emplacement.');
     if (!(await exigerPin())) return;
     if (f.get('pin')) await definirPin(f.get('pin'));
-    await ecrireMeta('reglages', { ...D.reglages, prenoms, zones, joursAlerte });
+    await ecrireMeta('reglages', { ...D.reglages, prenoms, emplacements, joursDLC, joursDDM });
     dire('Réglages enregistrés');
   },
 };
@@ -975,7 +1161,7 @@ const FORMS = {
 const champsPin = html`<div class="grille"><label class="champ">Code PIN (4 à 8 chiffres)<input name="pin" type="password" inputmode="numeric" autocomplete="new-password" required></label><label class="champ">Le même code<input name="pin2" type="password" inputmode="numeric" autocomplete="new-password" required></label></div>`;
 const pageDemarrage = () => html`<main style="margin:0 auto;max-width:720px"><div class="tete"><h1>Stock Mozaïk</h1></div>
   <form class="carte pile" data-form="demarrage"><h2>Première utilisation</h2><label class="champ">Prénoms de l'équipe <small>séparés par une virgule ; « Étudiant » est ajouté d'office</small><input name="prenoms" required autocomplete="off"></label>${champsPin}
-    <p class="aide">Le code évite les erreurs : il est demandé pour les ajustements, imports et suppressions.</p><button class="b fort grand">Commencer</button></form>
+    <p class="aide">Le code est demandé seulement pour supprimer, restaurer et changer les réglages.</p><button class="b fort grand">Commencer</button></form>
   <section><div class="carte rang"><p class="pousse">Nouvelle tablette ? Reprendre une sauvegarde existante.</p><button class="b" data-a="restaurer">Restaurer une sauvegarde</button></div></section></main>`;
 const pagePin = () => html`<main style="margin:0 auto;max-width:720px"><form class="carte pile" data-form="pinSeul"><h2>Choisir un code PIN pour cette tablette</h2>${champsPin}<button class="b fort grand">Continuer</button></form></main>`;
 
@@ -983,7 +1169,7 @@ const pagePin = () => html`<main style="margin:0 auto;max-width:720px"><form cla
 let enAttente = null, rechargerApres = false, tour = 0;
 const ROUTES = {
   accueil: pageAccueil, reception: pageReception, bon: pageBon, sortie: () => pageMouvement('Sortie', 'sortir', 'sortie'), perte: () => pageMouvement('Perte ou péremption', 'perdre', 'perte'),
-  inventaire: pageInventaire, zone: pageZone, stock: pageStock, machine: pageMachine, releve: pageReleve, remplir: () => pageMouvement('Remplir la machine', 'remplir', 'transfert'), catalogue: pageCatalogue, reglages: pageReglages, echange: pageEchange,
+  inventaire: pageInventaire, zone: pageZone, stock: pageStock, cuisine: pageCuisine, degeler: () => pageMouvement('Dégeler', 'degeler', null, 'cuisine'), ouvrir: () => pageMouvement('Ouvrir', 'ouvrir', null, 'cuisine'), rechauffer: () => pageMouvement('Réchauffer', 'rechauffer', null, 'cuisine'), machine: pageMachine, releve: pageReleve, remplir: () => pageMouvement('Remplir la machine', 'remplir', 'transfert'), catalogue: pageCatalogue, reglages: pageReglages, echange: pageEchange,
 };
 let dernierHash = null;
 async function afficher() {
@@ -995,7 +1181,7 @@ async function afficher() {
   if (!D.pret) page = pageDemarrage();
   else if (!(await lireMeta('pin'))) page = pagePin();
   else {
-    const menu = { bon: 'reception', zone: 'inventaire', catalogue: 'inventaire', releve: 'machine', remplir: 'machine' }[route] || route;
+    const menu = { bon: 'reception', zone: 'inventaire', catalogue: 'inventaire', releve: 'machine', remplir: 'machine', degeler: 'cuisine', ouvrir: 'cuisine', rechauffer: 'cuisine' }[route] || route;
     const perimes = D.lots.filter((l) => D.statut(l) === 'perime').length;
     page = html`<div class="cadre"><nav aria-label="Menu principal">${PAGES.map(([id, t, i]) => html`<a href="#/${id}" ${id === menu ? new Brut('aria-current="page"') : ''}>${icone(i)}${t}${id === 'accueil' && perimes ? html`<span class="badge">${perimes}</span>` : ''}</a>`)}</nav>
       <main>${enAttente ? html`<div class="bandeau info"><span class="pousse">Nouvelle version disponible.</span><button class="b" data-a="majApp">Mettre à jour</button></div>` : ''}${await ROUTES[route](decodeURIComponent(arg))}</main></div>`;
@@ -1026,6 +1212,7 @@ app.addEventListener('click', (e) => {
 });
 app.addEventListener('submit', (e) => { e.preventDefault(); const f = e.target; executer(f.dataset.form, () => FORMS[f.dataset.form](new FormData(f))); });
 app.addEventListener('input', (e) => {
+  if ('chercher' in e.target.dataset) { const f = M.normaliser(e.target.value); document.querySelectorAll('[data-nom]').forEach((b) => b.classList.toggle('cache', !b.dataset.nom.includes(f))); }
   if (e.target.dataset.filtre) { vue.filtre = e.target.value; $('#grille').innerHTML = grilleProduits(e.target.dataset.filtre); }
 });
 // Lecteur de codes-barres externe : il « tape » le code puis Entrée.
@@ -1036,18 +1223,11 @@ app.addEventListener('keydown', (e) => {
 });
 // Champs d'une ligne de bon : enregistrés dès qu'on les quitte.
 app.addEventListener('change', async (e) => {
-  const { c, id, compte } = e.target.dataset, v = e.target.value;
+  const { c, id } = e.target.dataset, v = e.target.value;
   try {
     if (e.target.dataset.v) {
       vue.stock[e.target.dataset.v] = e.target.type === 'checkbox' ? e.target.checked : v;
       await afficher();
-    } else if (e.target.dataset.dateCompte) {
-      const k = e.target.dataset.dateCompte;
-      if (brouillon.comptes[k]) { brouillon.comptes[k].date = exigerDate(v); await ecrireMeta('brouillonInventaire', brouillon); }
-    } else if (compte) {
-      const n = exigerNombre(v, 'Quantité', true);
-      if (n !== null && n < 0) throw new Error('Quantité : nombre non valide.');
-      await noterCompte(compte, n);
     } else if (c) {
       const bonId = bonActif().id;
       let champs;
@@ -1068,7 +1248,7 @@ app.addEventListener('change', async (e) => {
 });
 addEventListener('hashchange', () => { vue.filtre = ''; document.querySelectorAll('dialog').forEach((d) => d.close()); executer('page' + location.hash, () => {}); });
 // Au réveil de la tablette, les alertes doivent être celles du jour.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && D.auj !== M.dateLocale() && !$('dialog')) afficher(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('dialog') && (D.auj !== M.dateLocale() || D.lots?.some(M.enCuisine)) && !location.hash.startsWith('#/bon')) afficher(); });
 
 // ── Hors ligne et mises à jour ──
 if ('serviceWorker' in navigator) {

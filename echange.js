@@ -259,7 +259,7 @@ export const lireInstantane = () => transaction(['instantanes'], 'readonly', (s)
 export async function viderStock() {
   const j = JSON.parse(await creerSauvegarde());
   for (const nom of ['lots', 'mouvements', 'bons', 'reliquats']) j.donnees[nom] = [];
-  j.donnees.meta = j.donnees.meta.filter((m) => !['inventaires', 'releveMachine'].includes(m.cle));
+  j.donnees.meta = j.donnees.meta.filter((m) => !['inventaires', 'comptages', 'releveMachine'].includes(m.cle));
   j.donnees.produits = j.donnees.produits.map((p) => ({ ...p, aRecompter: false }));
   await restaurer(j);
 }

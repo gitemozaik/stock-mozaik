@@ -1,7 +1,7 @@
 // Hors ligne : tous les fichiers sont gardés sur la tablette.
 // À CHAQUE modification d'un fichier, augmenter VERSION : la tablette
 // affichera alors « Nouvelle version disponible ».
-const VERSION = 'v2';
+const VERSION = 'v3.1';
 const CACHE = 'stock-mozaik-' + VERSION;
 const FICHIERS = ['./', 'index.html', 'styles.css', 'app.js', 'db.js', 'metier.js', 'echange.js', 'fournisseurs.js', 'pdf.min.js', 'pdf.worker.min.js',
   'manifest.webmanifest',
