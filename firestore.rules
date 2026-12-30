@@ -1,0 +1,10 @@
+rules_version = '2';
+// Copie des règles à publier dans Firebase > Firestore > Règles.
+// Remplacer IDENTIFIANT_DU_COMPTE par le « User UID » du compte du gîte.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == "IDENTIFIANT_DU_COMPTE";
+    }
+  }
+}

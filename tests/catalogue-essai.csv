@@ -1,0 +1,58 @@
+﻿nom;zone;unite;nom_colis;contenance;type_date;seuil_min;pas;prix_ref_htva;favori;suivi;codes_barres;references
+Mini croissant 25 g;Congélateur;pce;carton;160;DDM;;5;1;oui;oui;;Fournisseur A:1000|Fournisseur B:2000
+Mini croissant droit 30 g;Congélateur;pce;carton;150;DDM;;5;1;non;oui;;Fournisseur A:1001
+Mini croissant tradition 30 g;Congélateur;pce;carton;225;DDM;;5;1;non;oui;;Fournisseur A:1002
+Yaourt nature 125 g;Frigo;pce;carton;48;DLC;;4;1;oui;oui;;Fournisseur A:1003
+Concombre;Frigo;pce;pièce;;aucune;;1;1;oui;oui;;Fournisseur A:1004
+Cornflakes 1 kg;Réserve sèche;sac;sac;;DDM;;1;1;oui;oui;;Fournisseur A:1005
+Lait demi-écrémé 1 L;Réserve sèche;brique;brick;;DDM;;1;1;oui;oui;;Fournisseur A:1006
+Mini pain au chocolat 30 g;Congélateur;pce;carton;160;DDM;;5;1;oui;oui;;Fournisseur A:1007|Fournisseur B:2007
+Donut sucre 50 g;Congélateur;pce;carton;48;DDM;;5;1;non;oui;;Fournisseur A:1008
+Quiche poireaux emmental 250 g;Congélateur;pce;carton;18;DDM;;1;1;non;oui;;Fournisseur A:1009
+Pizza zucca e spinaci 445 g;Congélateur;pce;carton;6;DDM;;1;1;non;oui;;Fournisseur A:1010
+Pizza margherita 1 kg;Congélateur;pce;carton;9;DDM;;1;1;non;oui;;Fournisseur A:1011
+Pain multicéréales sans gluten, paquet de 2 tranches;Congélateur;paquet;carton;28;DDM;;1;1;non;oui;;Fournisseur A:1012
+Brownie chocolat 60 g;Congélateur;pce;carton;48;DDM;;5;1;non;oui;;Fournisseur A:1013
+Tarte au riz 1,6 kg (10 parts);Congélateur;pce;carton;;DDM;;1;1;non;oui;;Fournisseur A:1014|Fournisseur B:2014
+Mini boule de Berlin 28 g;Congélateur;pce;carton;70;DDM;;5;1;non;oui;;Fournisseur A:1015
+Dessert vegan chocolat noisette sans gluten 65 g;Congélateur;pce;carton;12;DDM;;1;1;non;oui;;Fournisseur A:1016
+Muffin citron sans gluten 55 g;Congélateur;pce;carton;36;DDM;;1;1;non;oui;;Fournisseur A:1017
+Quiche brocoli saumon fumé 206 g (à cuire);Congélateur;pce;carton;36;DDM;;1;1;non;oui;;Fournisseur A:1018
+Mozzarella tranches 1 kg;Frigo;seau;seau;;DLC;;1;1;non;oui;;Fournisseur A:1019
+Vache Picon portion 16,6 g;Frigo;pce;boîte;160;DDM;;10;1;non;oui;;Fournisseur A:1020
+Filet de dinde fumé 500 g;Frigo;paquet;paquet;;DLC;;1;1;non;oui;;Fournisseur A:1021|Fournisseur B:2021
+Yaourt aromatisé 125 g;Frigo;pce;carton;48;DLC;;4;1;oui;oui;;Fournisseur A:1022
+Œufs M;Frigo;pce;pack;12;DDM;;6;1;non;oui;;Fournisseur A:1023
+Soupe de légumes 3 L;Frigo;pce;pièce;;DLC;;1;1;non;oui;;Fournisseur A:1024
+Tomates en grappe;Frigo;kg;bac;5;aucune;;1;1;non;oui;;Fournisseur A:1025
+Carottes 1 kg;Frigo;barquette;pièce;;aucune;;1;1;non;oui;;Fournisseur A:1026
+Pommes Jonagold;Frigo;kg;carton;11;aucune;;1;1;non;oui;;Fournisseur A:1027
+Clémentines (vrac);Frigo;kg;bac;10;aucune;;1;1;non;oui;;Fournisseur A:1028|Fournisseur B:2028
+Pastèque sans pépins;Frigo;pce;pièce;;aucune;;1;1;non;oui;;Fournisseur A:1029
+Cheddar rouge râpé 1 kg;Frigo;paquet;pièce;;DLC;;1;1;non;oui;;Fournisseur A:1030
+Gouda sans lactose tranches 150 g;Frigo;paquet;paquet;;DLC;;1;1;non;oui;;Fournisseur A:1031
+Mozzarella râpée vegan 500 g;Frigo;paquet;pièce;;DLC;;1;1;non;oui;;Fournisseur A:1032
+Bananes;Réserve sèche;kg;pièce;;aucune;;1;1;non;oui;;Fournisseur A:1033
+Confiture portion 25 g;Réserve sèche;pce;carton;120;DDM;;10;1;oui;oui;;Fournisseur A:1034
+Pain blanc sans gluten 300 g;Réserve sèche;paquet;pièce;;DDM;;1;1;non;oui;;Fournisseur A:1035|Fournisseur B:2035
+Mayonnaise 1 L;Réserve sèche;pce;pièce;;DDM;;1;1;non;oui;;Fournisseur A:1036
+Lait en poudre demi-écrémé 500 g;Réserve sèche;sachet;sachet;;DDM;;1;1;non;oui;;Fournisseur A:1037
+Cacao Chocodia 1 kg;Réserve sèche;sachet;sachet;;DDM;;1;1;non;oui;;Fournisseur A:1038
+Eau pétillante 1,5 L;Réserve sèche;bouteille;carton;6;DDM;;1;1;non;oui;;Fournisseur A:1039
+Spéculoos fourrés vanille 154 g;Réserve sèche;paquet;pack;;DDM;;1;1;non;oui;;Fournisseur A:1040
+Thé à l'églantier 100 sachets;Réserve sèche;boîte;boîte;;DDM;;1;1;non;oui;;Fournisseur A:1041
+Spéculoos, carton de 300 pièces;Réserve sèche;pce;carton;300;DDM;;10;1;non;oui;;Fournisseur A:1042|Fournisseur B:2042
+Herbes de Provence 230 g;Réserve sèche;boîte;boîte;;DDM;;1;1;non;oui;;Fournisseur A:1043
+Demi-pêches au sirop 1 L;Réserve sèche;brique;carton;12;DDM;;1;1;non;oui;;Fournisseur A:1044
+Huile d'olive pomace 1 L;Réserve sèche;bouteille;carton;12;DDM;;1;1;non;oui;;Fournisseur A:1045
+Jus de pommes bio 1 L;Réserve sèche;brique;brick;;DDM;;1;1;non;oui;;Fournisseur A:1046
+Thym lyophilisé 20 g;Réserve sèche;pot;pièce;;DDM;;1;1;non;oui;;Fournisseur A:1047
+Leo 33 g;Bar et snacks;pce;boîte;32;DDM;;1;1;non;oui;;Fournisseur A:1048
+Chips sel 40 g;Bar et snacks;sachet;boîte;20;DDM;;1;1;non;oui;;Fournisseur A:1049|Fournisseur B:2049
+Looza orange 20 cl;Bar et snacks;bouteille;casier;24;DDM;;1;1;non;oui;;Fournisseur A:1050
+Biolégère 25 cl;Bar et snacks;bouteille;casier;24;DDM;;1;1;non;oui;;Fournisseur A:1051
+Bertinchamps pamplemousse 33 cl;Bar et snacks;bouteille;casier;24;DDM;;1;1;non;oui;;Fournisseur A:1052
+Troll 33 cl;Bar et snacks;bouteille;casier;24;DDM;;1;1;non;oui;;Fournisseur A:1053
+Caves St Christophe rouge;Bar et snacks;bouteille;bouteille;;aucune;;1;1;non;oui;;Fournisseur A:1054
+Cacahuètes salées 250 g;Bar et snacks;sachet;pièce;;DDM;;1;1;non;oui;;Fournisseur A:1055
+Essuie-mains ZZ (250);Entretien;paquet;pack;;aucune;;1;1;non;non;;Fournisseur A:1056|Fournisseur B:2056

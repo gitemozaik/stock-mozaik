@@ -2,7 +2,7 @@
 // echange.js : lecture et écriture des fichiers (JSON et CSV).
 // Aucun affichage. C'est ici qu'on adapte le format d'un grossiste.
 // ─────────────────────────────────────────────────────────────
-import { STORES, transaction } from './db.js';
+import { META_APPAREIL, STORES, transaction } from './db.js';
 import {
   UNITES, arr, champsAssociation, cleBon, lireDate, lireNombre, normaliser, nouveauProduit, nouvelId, trouverProduit,
 } from './metier.js';
@@ -10,7 +10,7 @@ import {
 export const FORMAT_SAUVEGARDE = 'stock-mozaik';
 export const VERSION_DONNEES = 1;
 // Propre à chaque tablette : jamais dans la sauvegarde.
-const META_LOCALES = ['pin', 'derniereSauvegarde', 'brouillonInventaire'];
+const META_LOCALES = ['pin', 'derniereSauvegarde', ...META_APPAREIL];
 
 // ── CSV ──
 /** UTF-8, sinon Windows-1252 (CSV enregistré par Excel). */
@@ -250,8 +250,19 @@ export async function restaurer(sauvegarde) {
   await transaction([...STORES, 'instantanes'], 'readwrite', async (s) => {
     await s('instantanes').ecrire({ id: 'avant', creeLe: new Date().toISOString(), texte: avant });
     await remplacer(s, sauvegarde.donnees);
-  });
+    // Tant que tous les appareils n'ont pas reçu ces données, on note comment revenir en arrière.
+    const lien = (await s('meta').lire('sync'))?.valeur;
+    if (lien?.base) await s('meta').ecrire({ cle: 'sync', valeur: { base: null, curseur: null, aPublier: true, avant: lien } });
+  }, { journal: false }); // les autres appareils la reçoivent en entier : voir publier() dans sync.js
 }
+
+/** Le remplacement n'a pas pu être partagé : cet appareil reprend ses données d'avant. */
+export const defaireRestauration = () => transaction([...STORES, 'instantanes'], 'readwrite', async (s) => {
+  const lien = (await s('meta').lire('sync'))?.valeur, copie = await s('instantanes').lire('avant');
+  if (!lien?.avant || !copie) return;
+  await remplacer(s, JSON.parse(copie.texte).donnees);
+  await s('meta').ecrire({ cle: 'sync', valeur: lien.avant });
+}, { journal: false });
 
 export const lireInstantane = () => transaction(['instantanes'], 'readonly', (s) => s('instantanes').lire('avant'));
 
@@ -259,7 +270,7 @@ export const lireInstantane = () => transaction(['instantanes'], 'readonly', (s)
 export async function viderStock() {
   const j = JSON.parse(await creerSauvegarde());
   for (const nom of ['lots', 'mouvements', 'bons', 'reliquats']) j.donnees[nom] = [];
-  j.donnees.meta = j.donnees.meta.filter((m) => !['inventaires', 'comptages', 'releveMachine'].includes(m.cle));
+  j.donnees.meta = j.donnees.meta.filter((m) => !['inventaires', 'comptages', 'releveMachine', 'commande', 'comptes'].includes(m.cle) && !m.cle.startsWith('restes-'));
   j.donnees.produits = j.donnees.produits.map((p) => ({ ...p, aRecompter: false }));
   await restaurer(j);
 }
